@@ -15,6 +15,9 @@ const scripts = dirname(fileURLToPath(import.meta.url));
 const project = resolve(scripts, '..');
 const VERSION = '0.2.19';
 const RUNTIME_VERSION = '0.16.0';
+const SYSAK_VERSION = '3.4.0+git.fixture';
+const SYSAK_FILENAME = `sysak/sysak_${SYSAK_VERSION}_amd64.deb`;
+const SYSAK_DEB = 'inert companion SysAK fixture; never install\n';
 const QODER_ZIPS = [`sysagent-qoder-plugin-${VERSION}.zip`, `sysagent-qoder-ide-plugin-${VERSION}.zip`];
 const GX_VERSION = '0.6.5-2';
 const GX_FILENAME = `gx_${GX_VERSION}_amd64.deb`;
@@ -48,6 +51,15 @@ function check(command, args, options = {}) {
 for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) {
   const original = cp[name];
   cp[name] = function(command, args, options, ...rest) {
+    if (name === 'spawnSync' && command === 'dpkg-deb') {
+      const binary = path.join(root, 'fixture SysAK input.deb');
+      if (options.shell !== false || JSON.stringify(args) !== JSON.stringify(['-f', binary, 'Package', 'Version', 'Architecture'])) {
+        throw new Error('Unexpected package inspection');
+      }
+      log({ kind: 'inspect-sysak-deb' });
+      if (!fs.existsSync(binary)) return { status: 2, stdout: '' };
+      return { status: 0, stdout: 'Package: sysak\nVersion: 3.4.0+git.fixture\nArchitecture: ' + (process.env.FIXTURE_SYSAK_ARCH || 'amd64') + '\n' };
+    }
     check(command, args, options);
     return original.call(this, command, args, options, ...rest);
   };
@@ -259,6 +271,8 @@ function fixture(t) {
   write(root, 'sysagent-idc/electron/agentsight-deployment.cjs', agentSightStub);
   write(root, 'sysagent-idc/scripts/package-agentsight.cjs', packageStub);
   write(root, 'scripts/gx-package.cjs', gxStub);
+  const sysakDeb = resolve(root, 'fixture SysAK input.deb');
+  write(root, 'fixture SysAK input.deb', SYSAK_DEB);
   write(root, `vendor/gx/linux-x64/${GX_FILENAME}`, GX_DEB);
   write(root, 'vendor/gx/linux-x64/manifest.json', JSON.stringify({
     schema_version: '1.0', platform: 'linux', arch: 'x64', package: 'gx',
@@ -297,6 +311,7 @@ function fixture(t) {
     NODE_OPTIONS: `--require=${JSON.stringify(resolve(root, 'child-guard.cjs'))}`,
     SYSAGENT_BUILD_TEST_ROOT: root,
     SYSAGENT_BUILD_TEST_LOG: log,
+    SYSAGENT_SYSAK_DEB: sysakDeb,
   };
   const latestBefore = snapshot(latest);
   return {
@@ -388,7 +403,9 @@ function assertNativeArtifacts(f, { desktop, ide }) {
   if (desktop) {
     const desktopName = `sysagent-idc_${VERSION}_amd64.deb`;
     const runtimeName = `sysom-agentsight-runtime_${RUNTIME_VERSION}_amd64.deb`;
-    artifacts.push(desktopName, runtimeName, GX_FILENAME, 'install-debs.sh');
+    artifacts.push(desktopName, runtimeName, GX_FILENAME, SYSAK_FILENAME, 'install-debs.sh');
+    assert.equal(readFileSync(resolve(output, SYSAK_FILENAME), 'utf8'), SYSAK_DEB);
+    assert.equal(f.events().filter(event => event.kind === 'inspect-sysak-deb').length, 1);
     assert.equal(readFileSync(resolve(output, desktopName), 'utf8'), `fixture desktop deb ${VERSION}\n`);
     assert.equal(readFileSync(resolve(output, runtimeName), 'utf8'), `fixture AgentSight runtime deb ${RUNTIME_VERSION}\n`);
     assert.deepEqual(readFileSync(resolve(output, GX_FILENAME)), GX_DEB, 'Copy the verified GX bytes under the official filename');
@@ -396,11 +413,12 @@ function assertNativeArtifacts(f, { desktop, ide }) {
     assert.equal(f.events().find(event => event.kind === 'verify-gx').vendor, resolve(f.root, 'vendor/gx/linux-x64'));
     assert.equal(f.events().find(event => event.kind === 'verified-gx').version, GX_VERSION);
     const installer = readFileSync(resolve(output, 'install-debs.sh'), 'utf8');
-    assert.doesNotMatch(installer, /@(?:AGENTSIGHT_VERSION|SYSOM_VERSION|GX_VERSION)@/);
+    assert.doesNotMatch(installer, /@[A-Z_]+@/);
+    assert.ok(installer.includes(SYSAK_FILENAME));
     const template = readFileSync(resolve(f.root, 'sysagent-idc/build/install-debs.sh'), 'utf8');
     assert.ok(template.includes('@GX_VERSION@'), 'Exercise GX installer placeholder replacement');
     assert.equal(installer, template.replaceAll('@AGENTSIGHT_VERSION@', RUNTIME_VERSION)
-      .replaceAll('@SYSOM_VERSION@', VERSION).replaceAll('@GX_VERSION@', GX_VERSION));
+      .replaceAll('@SYSOM_VERSION@', VERSION).replaceAll('@GX_VERSION@', GX_VERSION).replaceAll('@SYSAK_VERSION@', SYSAK_VERSION));
     assert.ok(installer.includes(desktopName));
     assert.ok(installer.includes(runtimeName));
     assert.ok(installer.includes(GX_FILENAME));
@@ -486,6 +504,17 @@ test('invalid CLI exits before preflight, npm or artifact generation', t => {
   failed(f.execute(['--target', 'invalid']));
   assert.deepEqual(f.events(), []);
   assert.deepEqual(snapshot(f.root), before);
+});
+
+test('desktop preflight refuses missing or wrong-architecture companion packages', nativeOptions, t => {
+  for (const extra of [{ SYSAGENT_SYSAK_DEB: '' }, { FIXTURE_SYSAK_ARCH: 'arm64' }]) {
+    const f = fixture(t);
+    const result = f.execute(['--target', 'desktop'], extra);
+    failed(result);
+    assert.match(result.stderr, /SYSAGENT_SYSAK_DEB/);
+    assert.deepEqual(f.calls(), []);
+    assert.equal(existsSync(resolve(f.root, `release/build-${VERSION}`)), false);
+  }
 });
 
 test('fresh web installs only web dependencies with ignore-scripts and copies legal files', t => {

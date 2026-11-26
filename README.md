@@ -57,6 +57,7 @@ release/build-0.2.19/
 ├── sysagent-qoder-plugin-0.2.19.zip
 ├── sysagent-qoder-ide-plugin-0.2.19.zip
 ├── agentsight-runtime/
+├── sysak/sysak_3.4.0+git.128f1bb_amd64.deb
 ├── install-debs.sh
 ├── SHA256SUMS
 ├── LICENSE
@@ -75,11 +76,11 @@ sh ./install-debs.sh
 sysagent-idc
 ```
 
-安装脚本请求管理员授权，用一次 `dpkg --install` 按 **GX → AgentSight runtime → 主 SysAgent** 顺序安装三个本地 deb，不联网补齐依赖、不自动回滚。缺依赖时由管理员补齐后重跑入口，不要只安装主 deb。也可从应用菜单打开“SysAgent管家”。
+安装脚本检查配套文件后请求管理员授权，一次安装 **SysAK → GX → AgentSight runtime → 主 SysAgent** 四个本地 deb，不联网补齐依赖、不自动回滚。已有较新的同名软件包不会降级。缺依赖时由管理员补齐后重跑入口，不要只安装主 deb。也可从应用菜单打开“SysAgent管家”。
 
-GX 提供 GPU 原生运行时，AgentSight runtime 提供独立 Agent 诊断来源。主 deb 包含桌面、控制器和 AgentSight 采集控制辅助服务；**不安装、不下载系统 sysAK**。安装不会自动开启主机级 Agent 调用采集。
+系统 SysAK 由配套 deb 安装；主 deb 单独安装不提供系统 SysAK。GX 提供 GPU 原生运行时，AgentSight runtime 提供独立 Agent 诊断来源。默认安装不会开启主机级 Agent 调用采集。
 
-### 3. 准备系统资源来源
+### 3. 系统资源来源
 
 资源采集使用本机已安装、组件完整的 sysAK，解析顺序为：
 
@@ -208,10 +209,12 @@ sudo /usr/bin/python3 -I /usr/share/sysom/agentsight-runtime/agentsight-collecti
 
 ## 从源码构建
 
-获取完整源码，在含根 `package.json` 的目录运行 `npm run build`。入口检查清单一致性，准备并校验 sysAK、AgentSight 与 GX 输入，安装子项目 npm 依赖，编译桌面与 IDE，并生成上述完整交付目录。请保留 `vendor/`、隐藏的 `.sysak_components/` 和本地 SDK tarball；无需 Git LFS 或子模块。
+获取完整源码，在含根 `package.json` 的目录执行构建。完整构建和桌面构建需要 `SYSAGENT_SYSAK_DEB` 指向使用 SysAK 构建容器生成的可信 amd64 巡检配套包。请保留 `vendor/`、隐藏的 `.sysak_components/` 和本地 SDK tarball；无需 Git LFS 或子模块。
 
 ```bash
-npm run build:desktop           # 三个 deb
+export SYSAGENT_SYSAK_DEB=/path/to/sysak_3.4.0+git.128f1bb_amd64.deb
+npm run build                   # 完整交付目录
+npm run build:desktop           # 四个 deb
 npm run build:ide               # VSIX
 npm run build:web               # 网页生产构建
 npm run build:qoder             # 两个静态 Hook ZIP

@@ -36,7 +36,7 @@ elif name == 'sudo':
     env['FIXTURE_UID'] = '0'
     os.execve(os.path.join(env['PATH'], 'sh'), args, env)
 elif name == 'dpkg':
-    assert args == ['--install', *json.loads(os.environ['FIXTURE_PACKAGES'])]
+    assert args == ['--refuse-downgrade', '--install', *json.loads(os.environ['FIXTURE_PACKAGES'])]
     sys.exit(int(os.environ['FIXTURE_DPKG_EXIT']))
 elif name == 'python3':
     assert len(args) == 6
@@ -61,6 +61,7 @@ function fixture(t, options = {}) {
   const python = path.join(bin, 'python3');
   const log = path.join(directory, 'operations.jsonl');
   const packages = [
+    path.join(directory, 'sysak', 'sysak_3.4.0+git.fixture_amd64.deb'),
     path.join(directory, 'gx_0.0-fixture_amd64.deb'),
     path.join(directory, 'sysom-agentsight-runtime_0.0-fixture_amd64.deb'),
     path.join(directory, 'sysagent-idc_0.0-fixture_amd64.deb'),
@@ -72,9 +73,11 @@ function fixture(t, options = {}) {
     .replace(managerPath, shellQuote(manager))
     .replaceAll('@AGENTSIGHT_VERSION@', '0.0-fixture')
     .replaceAll('@SYSOM_VERSION@', '0.0-fixture')
-    .replaceAll('@GX_VERSION@', '0.0-fixture'));
+    .replaceAll('@GX_VERSION@', '0.0-fixture')
+    .replaceAll('@SYSAK_VERSION@', '3.4.0+git.fixture'));
   fs.writeFileSync(manager, '# Inert path argument; never executed.\n');
   fs.writeFileSync(log, '');
+  fs.mkdirSync(path.dirname(packages[0]));
   for (const filename of packages) fs.writeFileSync(filename, 'inert local deb fixture');
   for (const name of ['id', 'dirname', 'sudo', 'dpkg', 'python3']) {
     fs.writeFileSync(path.join(bin, name), mockCommand, { mode: 0o755 });
@@ -123,17 +126,26 @@ function assertInstalled(f, result, { ordinary = false, uid } = {}) {
   if (uid !== undefined) commands.push('python3');
   assert.deepEqual(result.events.map(event => event.command), commands, result.stderr);
   const dpkg = result.events.find(event => event.command === 'dpkg');
-  assert.deepEqual(dpkg.args, ['--install', ...f.packages], 'GX, runtime and main local packages installed together, in order');
+  assert.deepEqual(dpkg.args, ['--refuse-downgrade', '--install', ...f.packages], 'SysAK, GX, runtime and SysAgent installed together, in order');
   if (uid !== undefined) {
     assert.deepEqual(result.events.at(-1).args, ['-I', f.manager, 'enable', '--uid', uid, '--accept-host-capture']);
   }
 }
 
-test('offline installer: default installs all three local debs without enrollment or config changes', t => {
+test('offline installer: default installs all four local debs without enrollment or config changes', t => {
   const f = fixture(t, { env: { SYSOM_IDC_UID: '0', SUDO_UID: 'not-a-uid' } });
   const result = f.run();
   assert.equal(result.status, 0, result.stderr);
   assertInstalled(f, result);
+});
+
+test('offline installer: missing companion SysAK fails before sudo and package installation', t => {
+  const f = fixture(t, { ordinary: true });
+  fs.unlinkSync(f.packages[0]);
+  const result = f.run();
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(f.packages[0]));
+  assert.deepEqual(result.events, []);
 });
 
 test('offline installer: explicit opt-in passes isolation, positive UID and host-capture consent', t => {

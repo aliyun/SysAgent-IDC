@@ -104,10 +104,7 @@ if (require.main === module) {
       console.log(`AgentSight ${result.version} 独立配套安装件已生成，校验 ${result.sha256}`);
       if (values.deb !== undefined) {
         const deb = await packageAgentSightDeb({ directory: values.output, output: values.deb });
-        const installer = (await fs.readFile(path.join(__dirname, '../build/install-debs.sh'), 'utf8'))
-          .replaceAll('@AGENTSIGHT_VERSION@', result.version).replaceAll('@SYSOM_VERSION@', require('../package.json').version);
-        await fs.writeFile(path.join(path.dirname(values.deb), 'install-debs.sh'), installer, { flag: 'wx', mode: 0o755 });
-        console.log(`AgentSight ${deb.version} 独立 deb 和显式授权安装入口已生成，校验 ${deb.sha256}`);
+        console.log(`AgentSight ${deb.version} 独立 deb 已生成，校验 ${deb.sha256}`);
       }
     })
     .catch(() => { console.error('AgentSight 配套安装件生成失败；需要绝对路径 --binary --license --output 和 --version，不覆盖已有输出'); process.exitCode = 1; });

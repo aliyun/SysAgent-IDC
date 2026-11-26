@@ -24,7 +24,7 @@
 - 完整系统安装要求 systemd、Python 的 `os.pidfd_open`（通常 Python 3.9+）和可用 Linux pidfd（通常内核 5.3+）；辅助服务只供 AgentSight 采集控制，不是资源采集前提。
 - 使用交付物不需要 Node、npm、Rust 或开发后端。安装 deb 需要管理员授权；IDE 必须以普通用户运行。
 
-完整交付目录为 `release/build-0.2.19/`，包含三个 deb、VSIX、两个 Hook ZIP、`agentsight-runtime/`、`install-debs.sh`、`SHA256SUMS` 和三份许可文件，详见[打包说明](../docs/PACKAGING.md)。标准根入口不生成 AppImage、源码 tarball 或 `validation.json`。
+完整交付目录为 `release/build-0.2.19/`，包含四个 deb（系统 SysAK 放在 `sysak/`）、VSIX、两个 Hook ZIP、`agentsight-runtime/`、`install-debs.sh`、`SHA256SUMS` 和三份许可文件，详见[打包说明](../docs/PACKAGING.md)。标准根入口不生成 AppImage、源码 tarball 或 `validation.json`。
 
 ## 安装与打开主页
 

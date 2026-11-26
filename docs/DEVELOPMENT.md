@@ -88,7 +88,7 @@ npm --prefix sysagent-ide-extension run build
 npm --prefix sysagent-ide-extension run package
 ```
 
-根 `npm run build`／`npm run release` 输出三 deb、VSIX、两个 Hook ZIP、runtime 目录、安装脚本、许可与校验清单；独立 `build:desktop`、`build:ide`、`build:web`、`build:qoder` 的边界见[构建入口](./PACKAGING.md#构建入口)。vendor sysAK 含 `idc_inspect`，VSIX 校验并复制 bundle；Qoder 静态 ZIP 不安装依赖或执行 Hook。共享页面或宿主代码应分别构建桌面与 IDE，不修改生成产物。
+设置 `SYSAGENT_SYSAK_DEB` 后，根 `npm run build`／`npm run release` 输出四个 deb、VSIX、两个 Hook ZIP、runtime 目录、安装脚本、许可与校验清单；独立 `build:desktop`、`build:ide`、`build:web`、`build:qoder` 的边界见[构建入口](./PACKAGING.md#构建入口)。vendor sysAK 含 `idc_inspect`，VSIX 校验并复制 bundle；Qoder 静态 ZIP 不安装依赖或执行 Hook。共享页面或宿主代码应分别构建桌面与 IDE，不修改生成产物。
 
 ### 桌面行为与 GPU 可见性
 

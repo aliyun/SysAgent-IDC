@@ -15,6 +15,7 @@ release/build-0.2.19/
 ├── sysagent-qoder-plugin-0.2.19.zip
 ├── sysagent-qoder-ide-plugin-0.2.19.zip
 ├── agentsight-runtime/
+├── sysak/sysak_3.4.0+git.128f1bb_amd64.deb
 ├── install-debs.sh
 ├── SHA256SUMS
 ├── LICENSE
@@ -30,7 +31,8 @@ release/build-0.2.19/
 | VSIX | VS Code API 兼容 IDE 的面板与状态栏；不内嵌 AgentSight 二进制，不安装系统服务 |
 | 两个 Hook ZIP | 分别供 Qoder 独立应用／CLI 和 Qoder IDE 手动导入，记录白名单事件元数据 |
 | `agentsight-runtime/` | 独立配套目录，含程序、完整性清单、部署工具与其许可 |
-| 安装脚本与校验清单 | 离线安装三个 deb、校验交付目录中的文件 |
+| `sysak/` 下的配套 SysAK deb | 安装系统 `sysak` 及巡检组件，与应用内 bundle 独立 |
+| 安装脚本与校验清单 | 离线安装四个 deb、校验交付目录中的文件 |
 
 标准根入口不生成 AppImage、源码 tarball、离线 HTML 或 `validation.json`。打包不会安装系统服务或插件、开启采集、结束进程、提交代码或上传发布件。
 
@@ -48,14 +50,17 @@ release/build-0.2.19/
 ## 构建入口
 
 ```bash
+export SYSAGENT_SYSAK_DEB=/path/to/sysak_3.4.0+git.128f1bb_amd64.deb
 npm run build                 # 完整交付目录
 npm run release               # 与 build 相同
 npm run build -- --skip-install
-npm run build:desktop         # 三个 deb、runtime 目录、安装脚本、许可与校验清单
+npm run build:desktop         # 四个 deb、runtime 目录、安装脚本、许可与校验清单
 npm run build:ide             # VSIX、许可与校验清单
 npm run build:web             # sysagent-idc/dist/ 网页生产构建
 npm run build:qoder           # 两个静态 Hook ZIP 与校验清单
 ```
+
+完整和桌面目标要求 `SYSAGENT_SYSAK_DEB` 指向可信的 SysAK 构建容器产物，包名为 `sysak`、架构为 `amd64`，且包含支持协议 1.1 的 `idc_inspect`。构建入口将该包复制到 `sysak/` 并写入校验清单，不在宿主上编译 SysAK。
 
 也可使用 `npm run build -- --target ide` 选择目标；`--target` 的取值为 `all`、`desktop`、`ide`、`web` 或 `qoder`。原生目标准备 sysAK bundle；网页目标不下载 Electron；Qoder 目标只需要 Node，不安装依赖、不准备 sysAK、不构建前端、不执行 Hook。
 
@@ -70,7 +75,7 @@ npm --prefix sysagent-ide-extension run build
 npm --prefix sysagent-ide-extension run package
 ```
 
-IDE 需要桌面子项目的共享依赖与已准备的 sysAK bundle；根 `build:ide` 处理这些前置步骤。子项目 `build` 是编译，`package` 才输出 VSIX。桌面子项目 `build:electron` 按其 Linux 打包目标执行，可能生成 AppImage；它不是标准三 deb 交付入口。
+IDE 需要桌面子项目的共享依赖与已准备的 sysAK bundle；根 `build:ide` 处理这些前置步骤。子项目 `build` 是编译，`package` 才输出 VSIX。桌面子项目 `build:electron` 按其 Linux 打包目标执行，可能生成 AppImage；它不是完整桌面交付入口。
 
 `npm run check:versions` 检查根项目、桌面、IDE 与两个 Hook 插件的清单一致性，`npm run sync:versions` 同步受管理清单与 lockfile；AgentSight 使用独立的运行时依赖标识。共用页面或宿主逻辑需要分别编译桌面与 IDE，不手工修改生成目录。
 
@@ -86,7 +91,7 @@ SYSOM_SYSAK_BIN → /usr/bin/sysak → /usr/local/bin/sysak → PATH
 
 控制器显式注入的 `sysakBinary` 优先于环境变量。指定覆盖路径时只检查该路径，不静默回退。组件目录优先使用二进制 realpath 同目录的 `.sysak_components/`，否则使用 `/usr/local/sysak/.sysak_components/`；必须有可读的 `tools/idc_inspect` 和匹配规则。缺失时返回 `SYSAK_NOT_FOUND` 或 `SYSAK_COMPONENT_MISSING`，不会下载组件。
 
-资源命令为 `sysak idc_inspect --request-id <UUID> -o -`，要求采集协议 `schema_version = "1.1"`、`collection.profile = "inspection"`。包内 bundle 只供采集控制使用，不作为资源采集的二进制来源。主 deb 不安装 sysak，安装成功不保证系统资源采集可用。
+资源命令为 `sysak idc_inspect --request-id <UUID> -o -`，要求采集协议 `schema_version = "1.1"`、`collection.profile = "inspection"`。包内 bundle 只供采集控制使用，不作为资源采集的二进制来源。一键安装脚本安装配套系统 SysAK；只安装主 deb 不提供系统 SysAK。
 
 ## 安装与启动
 
@@ -98,7 +103,7 @@ sh ./install-debs.sh
 sysagent-idc
 ```
 
-安装入口请求管理员授权，用一次 `dpkg --install` 按 GX、AgentSight runtime、主 SysAgent 顺序安装三个本地 deb，不联网下载。缺系统依赖时不会自动补齐或回滚，应由管理员补齐后重新执行。不要只安装主 deb。
+安装入口先检查四个配套包，再请求管理员授权，按 SysAK、GX、AgentSight runtime、主 SysAgent 顺序执行一次 `dpkg --refuse-downgrade --install`，不联网下载。缺系统依赖时不会自动补齐或回滚，应由管理员补齐后重新执行。不要只安装主 deb。
 
 应用安装到 `/opt/SysAgent管家`，可从 Ubuntu 应用菜单打开“SysAgent管家”。GUI 与 IDE 必须以普通用户运行；运行发布件不需要 Node、npm、Rust 或 Python 开发后端。GUI 启动不下载组件或提权。
 
@@ -173,6 +178,6 @@ sh -n sysagent-idc/build/after-install.sh
 npm --prefix sysagent-ide-extension run typecheck
 ```
 
-组包后在交付目录使用 `dpkg-deb --info` 检查三个 deb 的依赖与架构，并执行 `sha256sum --check SHA256SUMS`。测试依赖与限制见[开发说明](./DEVELOPMENT.md#测试与调试)。
+组包后在交付目录使用 `dpkg-deb --info` 检查四个 deb 的依赖与架构，并执行 `sha256sum --check SHA256SUMS`。测试依赖与限制见[开发说明](./DEVELOPMENT.md#测试与调试)。
 
 原创代码采用 MIT；交付时保留 `LICENSE`、`THIRD_PARTY_NOTICES`、`FONT_LICENSE`。VSIX 内含 `LICENSE.txt`、第三方声明与字体许可。AgentSight、sysAK、GX、字体和依赖保持各自许可，SysAgent 的 MIT 不对第三方重新授权。完整性校验、构建成功或硬件识别不等于许可审查或硬件功能认证。

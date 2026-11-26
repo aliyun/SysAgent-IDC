@@ -65,17 +65,36 @@ function checksums(output, artifacts, preserve = false) {
   writeFileSync(file, [...entries].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, digest]) => `${digest}  ${name}\n`).join(''));
 }
 
+export function readSysakDeb(source) {
+  if (!source) throw new Error('桌面发布需要 SYSAGENT_SYSAK_DEB 指向从 SysAK 构建容器产出的配套 deb');
+  const binary = resolve(source);
+  const result = spawnSync('dpkg-deb', ['-f', binary, 'Package', 'Version', 'Architecture'], { encoding: 'utf8', shell: false });
+  const fields = new Map(result.stdout?.trim().split('\n').map(line => line.split(': ', 2)));
+  const version = fields.get('Version');
+  if (result.status !== 0 || fields.get('Package') !== 'sysak' || fields.get('Architecture') !== 'amd64' || !/^[0-9][0-9A-Za-z.+~-]*$/.test(version ?? '')) {
+    throw new Error('SYSAGENT_SYSAK_DEB 必须是可读取的 amd64 sysak deb，且版本可用于发布文件名');
+  }
+  return { binary, version, filename: `sysak/sysak_${version}_amd64.deb` };
+}
+
+export function renderDebInstaller({ version, sysakVersion, gxVersion, agentSightVersion }) {
+  return readFileSync(resolve(root, 'sysagent-idc/build/install-debs.sh'), 'utf8')
+    .replaceAll('@AGENTSIGHT_VERSION@', agentSightVersion).replaceAll('@SYSOM_VERSION@', version)
+    .replaceAll('@GX_VERSION@', gxVersion).replaceAll('@SYSAK_VERSION@', sysakVersion);
+}
+
 export async function main(args = process.argv.slice(2)) {
   const options = parseArgs(args);
   if (options.help) {
     console.log(`用法：npm run build -- [选项]
 
-  --target all|desktop|ide|web|qoder  默认 all：三个 deb、VSIX、Qoder 与 Qoder IDE Hook ZIP
+  --target all|desktop|ide|web|qoder  默认 all：四个 deb、VSIX、Qoder 与 Qoder IDE Hook ZIP
   --skip-install                    复用已安装的依赖；首次原生/web 构建不要使用
   --help, -h                        显示帮助
 
 Node.js 20+；原生构建需要 Linux x64，构建输入已随源码提供。
-桌面打包需要 dpkg-deb；首次安装依赖需要联网，运行应用另需图形库。
+桌面打包需要 dpkg-deb，并设置 SYSAGENT_SYSAK_DEB 为可信的容器构建产物路径。
+首次安装依赖需要联网，运行应用另需图形库。
 qoder 仅静态打两个 Hook ZIP（Qoder / Qoder IDE）：不安装依赖、不准备 SysAK、不构建前端；运行插件需 Linux python3>=3.6。
 产物：release/build-<版本>/；web：sysagent-idc/dist/。
 不会安装系统服务或插件、开启采集、结束进程或上传发布件。`);
@@ -86,6 +105,7 @@ qoder 仅静态打两个 Hook ZIP（Qoder / Qoder IDE）：不安装依赖、不
   const desktop = ['all', 'desktop'].includes(options.target);
   const ide = ['all', 'ide'].includes(options.target);
   if (native && (process.platform !== 'linux' || process.arch !== 'x64')) throw new Error('原生构建仅支持 Linux x64；其他环境可使用 --target web 或 qoder');
+  const sysak = desktop ? readSysakDeb(process.env.SYSAGENT_SYSAK_DEB) : undefined;
   run(process.execPath, [resolve(root, 'scripts/sync-versions.mjs'), '--check']);
   const { version } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
   // Build and validate every Hook ZIP before writing one, so a bad variant never leaves a partial set behind.
@@ -155,11 +175,14 @@ qoder 仅静态打两个 Hook ZIP（Qoder / Qoder IDE）：不安装依赖、不
         cpSync(directory, resolve(output, 'agentsight-runtime'), { recursive: true });
         copyFileSync(resolve(staging, filename), resolve(output, filename));
         artifacts.push(filename, ...['agentsight', 'manifest.json', 'LICENSE', 'agentsight-deployment.cjs', 'install.cjs'].map(name => `agentsight-runtime/${name}`));
-        const installer = readFileSync(resolve(root, 'sysagent-idc/build/install-debs.sh'), 'utf8')
-          .replaceAll('@AGENTSIGHT_VERSION@', runtime.manifest.version).replaceAll('@SYSOM_VERSION@', version)
-          .replaceAll('@GX_VERSION@', gx.manifest.version);
+        const sysakOutput = resolve(output, sysak.filename);
+        mkdirSync(dirname(sysakOutput), { recursive: true });
+        if (!existsSync(sysakOutput) || !readFileSync(sysak.binary).equals(readFileSync(sysakOutput))) {
+          copyFileSync(sysak.binary, sysakOutput);
+        }
+        const installer = renderDebInstaller({ version, sysakVersion: sysak.version, gxVersion: gx.manifest.version, agentSightVersion: runtime.manifest.version });
         writeFileSync(resolve(output, 'install-debs.sh'), installer, { mode: 0o755 });
-        artifacts.push('install-debs.sh');
+        artifacts.push(sysak.filename, 'install-debs.sh');
       } finally {
         rmSync(staging, { recursive: true, force: true });
       }
