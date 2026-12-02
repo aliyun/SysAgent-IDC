@@ -284,13 +284,15 @@ pre{background:#152f43;color:#e7f0f7;padding:20px;border-radius:10px;overflow:au
 </tbody>
 </table>
 <ul>
-<li>上传包含资源、进程与检查证据，不含 Agent 对话正文；接受上报范围后再配置。</li>
-<li>上传成功后每 3 秒查询任务，最长等待 120 秒。上传失败保留本地结果并提示“本次仅本地采集”。</li>
+<li>上传本次原始采集 JSON，可能包含主机身份、进程、路径及日志检查线索；不读取 Hook 对话正文或上传 AgentSight 会话数据库。接受上报范围后再配置。</li>
+<li>宿主默认以 3 秒间隔、120 秒轮询预算查询任务；预算不强制中断在途 SDK 请求。云端失败时仍可查看已有本地结果。</li>
+<li>巡检标识或任务 <code>uploaded: true</code> 不单独证明上传与提交成功，需结合实际任务状态和报告判断。</li>
 <li>首页展示云端状态与进度；有报告时显示级别、巡检项与异常数、实例统计和重点异常。</li>
 <li>“体检报告”弹窗展示报告名、级别、主机与时间范围、检查项名称和逐项原因；没有项级结果时明确说明。</li>
 <li>正常／建议／警告／错误／严重来自云端规则，<strong>不是本机评分</strong>；部分完成表示证据或检查不完整，不等于全部正常。</li>
-<li>云端结果只存在当前宿主内存；退出不保留历史报告，新采集取代正在进行的轮询。查询 API 的 GET 不触发上传或轮询。</li>
+<li>云端结果只存在当前宿主内存；退出不保留历史报告，新采集结果开始轮询时取代上一轮询。暂停或退出仅停止本地轮询，不取消云端任务。查询 API 的 GET 不触发上传或轮询。</li>
 </ul>
+<p>配置、接口调用与失败边界见<a href="./SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md">云端 OpenAPI 链路</a>。</p>
 <h2 id="section-17">4. 资源详情：单位、排行、功率与进程操作</h2>
 <h3 id="section-18">4.1 指标单位</h3>
 <table>
@@ -906,7 +908,7 @@ pre{background:#152f43;color:#e7f0f7;padding:20px;border-radius:10px;overflow:au
 <p>400 对照目录修正参数；401 重新读取自己的活跃发现文件；403 核对 Host/Origin，不绕过边界；404 核对路由与当前 ID；405 不重试写入；409 重新获取一致快照；503 在界面取得相应证据后再查。连接失败重新发现宿主，不能仅凭文件存在判断存活。</p>
 <p>HTTP 200 也可能返回部分或不可用的业务对象，必须保留状态与原因。安全的 Python/curl 示例、完整字段与错误契约见<a href="./LOCAL-HTTP-API.md">本机 HTTP API</a>。</p>
 <h2 id="section-47">11. 开发与文档阅读</h2>
-<p><a href="./DEVELOPMENT.md">开发说明</a>介绍共享页面、控制器、分析与查询代码；<a href="./PACKAGING.md">打包说明</a>介绍原生输入、构建目标、交付清单与安装；<a href="./SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md">技术设计</a>说明采集协议、内部接口和安全边界。</p>
+<p><a href="./DEVELOPMENT.md">开发说明</a>介绍共享页面、控制器、分析与查询代码；<a href="./PACKAGING.md">打包说明</a>介绍原生输入、构建目标、交付清单与安装；<a href="./SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md">云端 OpenAPI 链路</a>说明云端配置、上传与提交、任务轮询、报告读取和安全边界。</p>
 <p>统一入口为 <code>npm run build</code>；部分目标为 <code>build:desktop</code>、<code>build:ide</code>、<code>build:web</code>、<code>build:qoder</code>。<strong>开发网页不是隔离演示：它挂载真实控制器，刷新会采集，有云端凭据会上传。</strong> 只看 UI 时不要注入凭据，必要时用 <code>SYSOM_IDC_UPLOAD=0</code>。</p>
 <p>阅读版由 <code>docs/scripts/render-user-guide.py</code> 从本文生成并校验本地链接和结构图。不应手工修改阅读版后让它与 Markdown 内容分离。</p>
 <h2 id="section-48">12. 常见疑问</h2>

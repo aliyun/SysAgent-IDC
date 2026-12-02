@@ -69,7 +69,11 @@ if [ "${1:-remove}" = purge ]; then
     if [ -d "$CONFIG_DIR" ]; then rmdir -- "$CONFIG_DIR" 2>/dev/null || true; fi
 fi
 
-update-alternatives --remove 'sysagent-idc' "$APP_DIR/sysagent-idc"
+if command -v update-alternatives >/dev/null 2>&1; then
+    update-alternatives --remove 'sysagent-idc' "$APP_DIR/sysagent-idc"
+else
+    alternatives --remove 'sysagent-idc' "$APP_DIR/sysagent-idc"
+fi
 
 # dpkg removes application resources; retain user data and other sysAK installations.
 if command -v update-desktop-database >/dev/null 2>&1; then

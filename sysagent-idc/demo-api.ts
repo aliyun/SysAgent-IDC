@@ -10,6 +10,7 @@ interface Controller {
   status(): unknown;
   snapshot(refresh?: boolean): Promise<unknown>;
   agentSnapshot(refresh?: boolean): Promise<unknown>;
+  getGpuDcgmMetrics(card: Record<string, unknown>): Promise<unknown>;
   reset(parameters: Record<string, unknown>): Promise<unknown>;
   operation(parameters: Record<string, unknown>): Promise<unknown>;
   prepareProcessCleanup(parameters: Record<string, unknown>): Promise<unknown>;
@@ -21,7 +22,7 @@ const { createIdcController, CollectorError } = require('./electron/idc-controll
   createIdcController(options: { settingsPath: string; startMockOpenApi: typeof startMockOpenApi }): Promise<Controller>;
   CollectorError: new (code: string, message: string, status: number) => Error & { code: string; status: number; retryable: boolean };
 };
-const routes = new Set(['snapshot', 'agent-diagnostic', 'reset', 'operations', 'status', 'enabled', 'interval', 'process-prepare', 'process-execute']);
+const routes = new Set(['snapshot', 'agent-diagnostic', 'gpu-dcgm-metrics', 'reset', 'operations', 'status', 'enabled', 'interval', 'process-prepare', 'process-execute']);
 
 export function demoApi(): Plugin {
   const attach = (server: ViteDevServer | PreviewServer) => {
@@ -76,6 +77,15 @@ export function demoApi(): Plugin {
           const refresh = new URL(request.url ?? '/', 'http://localhost').searchParams.get('refresh');
           if (refresh !== null && !['true', 'false'].includes(refresh)) throw new CollectorError('INVALID_PARAMETERS', '刷新参数必须为 true 或 false', 400);
           data = route === 'agent-diagnostic' ? await value.agentSnapshot(refresh === 'true') : refresh === null ? await value.snapshot() : await value.snapshot(refresh === 'true');
+        } else if (route === 'gpu-dcgm-metrics') {
+          const { index, uuid, busId } = body;
+          if (Object.keys(body).some((key) => !['index', 'uuid', 'busId'].includes(key)) ||
+              typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 ||
+              (uuid !== undefined && (typeof uuid !== 'string' || uuid.length > 256)) ||
+              (busId !== undefined && (typeof busId !== 'string' || busId.length > 256))) {
+            throw new CollectorError('INVALID_PARAMETERS', '无效的 GPU 卡参数', 400);
+          }
+          data = await value.getGpuDcgmMetrics({ index, ...(uuid === undefined ? {} : { uuid }), ...(busId === undefined ? {} : { busId }) });
         } else if (route === 'reset') data = await value.reset(body);
         else if (route === 'operations') data = await value.operation(body);
         else if (route === 'process-prepare') data = await value.prepareProcessCleanup(body);

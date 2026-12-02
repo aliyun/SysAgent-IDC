@@ -120,6 +120,14 @@ export interface ClientReply<T = unknown> {
   error?: { code: string; message: string; status: number; retryable: boolean };
 }
 
+export type DcgmGpuCard = { index: number; uuid?: string; busId?: string };
+export type DcgmGpuMetrics = {
+  status: 'available' | 'empty' | 'unavailable';
+  readAt: string | null;
+  matchedBy: 'uuid' | 'pci' | 'index' | null;
+  metrics: Array<{ name: string; value: number; labels: Record<string, string> }>;
+};
+
 export class DemoApiError extends Error {
   constructor(message: string, readonly status: number, readonly code = 'OPENAPI_FAILED') {
     super(message);
@@ -135,7 +143,7 @@ async function decode<T>(reply: ClientReply<T>): Promise<T> {
   return reply.data;
 }
 
-async function webRequest<T>(route: string, body?: unknown): Promise<T> {
+async function webReply<T>(route: string, body?: unknown): Promise<ClientReply<T>> {
   const response = await fetch(`/api/idc/${route}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: body === undefined ? undefined : { 'content-type': 'application/json' },
@@ -144,7 +152,18 @@ async function webRequest<T>(route: string, body?: unknown): Promise<T> {
     cache: 'no-store',
   });
   if (!response.headers.get('content-type')?.includes('application/json')) throw new DemoApiError('本地采集接口未启动，请通过桌面应用或开发服务器运行', 503);
-  return decode(await response.json() as ClientReply<T>);
+  return response.json() as Promise<ClientReply<T>>;
+}
+
+async function webRequest<T>(route: string, body?: unknown): Promise<T> {
+  return decode(await webReply<T>(route, body));
+}
+
+export async function getGpuDcgmMetrics(card: DcgmGpuCard): Promise<ClientReply<DcgmGpuMetrics>> {
+  const desktop = window.sysomDesktop;
+  if (desktop?.getGpuDcgmMetrics) return desktop.getGpuDcgmMetrics(card);
+  if (isOfflineDemo()) return { ok: false, error: { code: 'OFFLINE_DEMO', message: '离线演示无法获取真实 DCGM 指标', status: 409, retryable: false } };
+  return webReply('gpu-dcgm-metrics', card);
 }
 
 export async function fetchHealthSnapshot(refresh = false): Promise<HealthState> {

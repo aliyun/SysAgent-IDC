@@ -163,6 +163,15 @@ async function healthReply(event, action) {
 
 ipcMain.handle('health:snapshot', (event, refresh) => healthReply(event, (controller) => controller.snapshot(refresh)));
 ipcMain.handle('agent:diagnostic', (event, refresh) => healthReply(event, (controller) => controller.agentSnapshot(refresh)));
+ipcMain.handle('gpu:dcgm-metrics', (event, card) => healthReply(event, (controller) => {
+  if (!card || typeof card !== 'object' || Object.getPrototypeOf(card) !== Object.prototype ||
+      Object.keys(card).some((key) => !['index', 'uuid', 'busId'].includes(key)) ||
+      !Number.isSafeInteger(card.index) || card.index < 0 ||
+      [card.uuid, card.busId].some((value) => value !== undefined && (typeof value !== 'string' || value.length > 256))) {
+    throw new CollectorError('INVALID_PARAMETERS', '无效的 GPU 卡参数', 400);
+  }
+  return controller.getGpuDcgmMetrics(card);
+}));
 ipcMain.handle('health:reset', (event, parameters) => healthReply(event, (controller) => controller.reset(parameters)));
 ipcMain.handle('health:operation', (event, payload) => healthReply(event, (controller) => controller.operation(payload)));
 ipcMain.handle('process:prepare-cleanup', (event, payload) => healthReply(event, (controller) => controller.prepareProcessCleanup(payload)));

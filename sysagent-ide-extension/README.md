@@ -136,9 +136,9 @@ sudo /usr/bin/python3 -I /usr/share/sysom/agentsight-runtime/agentsight-collecti
 
 ## 云端巡检与本机 API
 
-提供 `SYSOM_POP_ENDPOINT`、`SYSOM_ACCESS_KEY_ID`、`SYSOM_ACCESS_KEY_SECRET` 后进入云端模式，sysAK 完成上传步骤 1–4，扩展宿主执行步骤 5：每 3 秒查询任务，最长 120 秒，到终态后取报告。可选 `SYSOM_SECURITY_TOKEN`、`SYSOM_REGION_ID`、`SYSOM_DEVICE_ID`；凭据不写入源码、配置、界面、日志或发布件。
+提供 `SYSOM_POP_ENDPOINT`、`SYSOM_ACCESS_KEY_ID`、`SYSOM_ACCESS_KEY_SECRET` 后进入云端模式，sysAK 申请授权、上传与提交，云端分析；扩展宿主以 3 秒间隔、120 秒轮询预算查询任务，终态有报告标识后读取报告。预算不强制中断在途 SDK 请求，停止本地轮询不取消云端任务。可选 `SYSOM_SECURITY_TOKEN`、`SYSOM_REGION_ID`、`SYSOM_DEVICE_ID`；凭据不写入源码、配置、界面、日志或发布件。配置、操作与失败边界见[云端 OpenAPI 链路](../docs/SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md)。
 
-`SYSOM_IDC_UPLOAD=0|false|no|off` 强制关闭上传，不关闭本地资源采集。上传失败仍提供本地结果；有云端报告时“体检报告”打开云端弹窗，展示级别、项目、主机与窗口范围和逐项原因。云端级别不是本机评分，`partial_completed` 不表示全部正常。报告只存扩展宿主内存，退出或重载后不作为持久报告保留。
+`SYSOM_IDC_UPLOAD=0|false|no|off` 强制关闭上传，不关闭本地资源采集。云端失败时仍可查看已有本地结果；巡检标识或任务 `uploaded: true` 不单独证明上传与提交成功。有云端报告时“体检报告”打开云端弹窗，展示级别、项目、主机与窗口范围和逐项原因。云端级别不是本机评分，`partial_completed` 不表示全部正常。报告只存扩展宿主内存，退出或重载后不作为持久报告保留。
 
 公共回环 `/api/v1` 使用独立只读 Bearer token 和私有发现文件，提供 status、summary、report、snapshot、capabilities、契约与 17 个数据集，包括 `agent-hook-events`、`agent-hook-agents`。查询只读已有宿主缓存，不补采、不上传、不轮询、不执行进程操作。令牌与发现文件不能公开，空查询结果不等于健康。接口用法见[本机 HTTP API](../docs/LOCAL-HTTP-API.md)。
 

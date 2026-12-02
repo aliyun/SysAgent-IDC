@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -20,13 +20,20 @@ export function parseArgs(args) {
     seen.add(flag);
     if (flag === '--help') options.help = true;
     else if (flag === '--skip-install') options.skipInstall = true;
-    else if (flag === '--target') {
+    else if (flag === '--rpm') options.rpm = true;
+    else if (flag === '--output-dir') {
+      const value = args[++index];
+      if (!value || value.startsWith('-')) throw new Error('--output-dir 需要参数值');
+      options.outputDir = resolve(value);
+    } else if (flag === '--target') {
       const value = args[++index];
       if (!value || value.startsWith('-')) throw new Error('--target 需要参数值');
       options.target = value;
     } else throw new Error(`未知参数：${flag}；使用 --help 查看用法`);
   }
   if (!targets.includes(options.target)) throw new Error(`--target 必须为 ${targets.join(' / ')}`);
+  if (options.rpm && !['all', 'desktop'].includes(options.target)) throw new Error('--rpm 仅支持 all 或 desktop');
+  if (options.outputDir && !['all', 'desktop', 'ide', 'qoder'].includes(options.target)) throw new Error('--output-dir 不适用于 web');
   return options;
 }
 
@@ -90,10 +97,15 @@ export async function main(args = process.argv.slice(2)) {
 
   --target all|desktop|ide|web|qoder  默认 all：四个 deb、VSIX、Qoder 与 Qoder IDE Hook ZIP
   --skip-install                    复用已安装的依赖；首次原生/web 构建不要使用
+  --rpm                             同时生成四个 RPM 和离线一键安装脚本（all/desktop）
+  --output-dir <目录>               指定独立发布目录
   --help, -h                        显示帮助
 
 Node.js 20+；原生构建需要 Linux x64，构建输入已随源码提供。
 桌面打包需要 dpkg-deb，并设置 SYSAGENT_SYSAK_DEB 为可信的容器构建产物路径。
+RPM 打包还需 rpmbuild，或 SYSAGENT_RPMBUILD 指向容器包装命令；保留二进制真实 ABI 依赖。
+默认 AgentSight runtime 要求 glibc>=2.38；SYSAGENT_RPM_AGENTSIGHT_DIR 可指定同版本已校验的兼容原生包目录。
+RPM 安装仍需 glibc>=2.32、Python>=3.9 和支持 pidfd 的内核；CentOS 7/8 不支持当前完整原生组件。
 首次安装依赖需要联网，运行应用另需图形库。
 qoder 仅静态打两个 Hook ZIP（Qoder / Qoder IDE）：不安装依赖、不准备 SysAK、不构建前端；运行插件需 Linux python3>=3.6。
 产物：release/build-<版本>/；web：sysagent-idc/dist/。
@@ -112,7 +124,7 @@ qoder 仅静态打两个 Hook ZIP（Qoder / Qoder IDE）：不安装依赖、不
   const packageHooks = output => Object.keys(QODER_VARIANTS).map(variant => buildQoder({ root, version, variant }))
     .map(archive => writeQoder(output, archive));
   if (options.target === 'qoder') {
-    const output = resolve(root, `release/build-${version}`);
+    const output = options.outputDir ?? resolve(root, `release/build-${version}`);
     const filenames = packageHooks(output);
     // A standalone ZIP build must not discard an existing deb/VSIX batch's checksums.
     checksums(output, filenames, true);
@@ -156,7 +168,7 @@ qoder 仅静态打两个 Hook ZIP（Qoder / Qoder IDE）：不安装依赖、不
   for (const file of legalFiles) copyFileSync(resolve(root, file), resolve(root, 'sysagent-idc/dist', file));
   if (ide) npm('sysagent-ide-extension', ['run', 'package']);
   if (native) {
-    const output = resolve(root, `release/build-${version}`);
+    const output = options.outputDir ?? resolve(root, `release/build-${version}`);
     mkdirSync(output, { recursive: true });
     const artifacts = [];
     if (desktop) {
@@ -197,8 +209,15 @@ qoder 仅静态打两个 Hook ZIP（Qoder / Qoder IDE）：不安装依赖、不
       copyFileSync(resolve(root, file), resolve(output, file));
       artifacts.push(file);
     }
+    if (options.rpm) {
+      const { buildRpms } = await import('./build-rpms.mjs');
+      artifacts.push(...await buildRpms({ root, output, version, sysakVersion: sysak.version, gxVersion: gx.manifest.version, agentSightVersion: runtime.manifest.version }));
+      copyFileSync(resolve(root, 'sysagent-idc/build/install.sh'), resolve(output, 'install.sh'));
+      chmodSync(resolve(output, 'install.sh'), 0o755);
+      artifacts.push('install.sh');
+    }
     checksums(output, artifacts, options.target !== 'all');
-    console.log(`\n[build] 产物：release/build-${version}/`);
+    console.log(`\n[build] 产物：${output}/`);
   }
   console.log(`\n[build] ${options.target} 构建完成；未安装服务或上传文件`);
 }

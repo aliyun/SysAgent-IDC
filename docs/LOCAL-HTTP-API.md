@@ -22,7 +22,7 @@ Ollama 的官方 API 使用本机 HTTP；Docker 默认通过 Unix socket 提供 
 
 仅绑定 `127.0.0.1` 不等于安全：DNS rebinding、浏览器访问和多用户本机访问仍需考虑。MCP HTTP 传输规范要求校验 Origin、建议本机绑定和认证；Ollama 的历史 DNS rebinding 漏洞也说明 Host 校验不能省略。
 
-使用独立版本化只读 HTTP API，由普通权限宿主提供；root 服务、授权和特权 socket 不属于查询接口。使用 Bearer 认证、严格回环 Host 校验、拒绝浏览器 Origin，不开启通配 CORS。凭据不出现在 URL、日志或响应数据里。本地凭据发现需要限定为当前用户可读；不能把内部写接口的 token 同时发给查询客户端。
+使用独立版本化只读 HTTP API，由普通权限宿主提供；root 服务、授权和特权 socket 不属于查询接口。使用 Bearer 认证、严格回环 Host 校验、拒绝浏览器 Origin，不开启通配 CORS。凭据不出现在 URL、日志或响应数据里。本地凭据发现需要限定为当前用户可读；只读 token 独立生成，不能向查询客户端分发宿主或云端凭据。
 
 ## 查询设计要求
 
@@ -40,13 +40,13 @@ Ollama 的官方 API 使用本机 HTTP；Docker 默认通过 Unix socket 提供 
 
 | 功能 | 查询信息／数据集 | 真实性及限制 |
 | --- | --- | --- |
-| 采集器 | `status`：安装、启停、周期、下一次巡检、最近资源／体检任务、错误，以及 `collector`（name/command/schema_version/binary/source/version）、`collection`（schema_version/command/version/status/collected_at/duration_ms 与逐段 `sections[{name,status,reason}]`） | 普通权限控制器状态；`command` 为 `idc_inspect`，`schema_version` 为 `1.1`；`source` 区分 `system` 与 `override`（`SYSOM_SYSAK_BIN`）；未采集时 `collection` 为 `null`；不公开内部写 token |
-| 云端巡检 | `status.cloud_inspection`、`snapshot` 内同字段：`inspectionId`、`status`、`phase`、`progress`、`reportId`、`reportStatus`、`report`、`error`、`updatedAt` | 只在配置 SysOM 凭据（`mode:"pre"`）且 sysAK 上传成功后才有值；`report` 是后端报告正文，字段随后端演进，契约只约束信封。GET 不触发上传或轮询，未配置/失败时为 `null` 或带 `error` |
+| 采集器 | `status`：安装、启停、周期、下一次巡检、最近资源／体检任务、错误，以及 `collector`（name/command/schema_version/binary/source/version）、`collection`（schema_version/command/version/status/collected_at/duration_ms 与逐段 `sections[{name,status,reason}]`） | 普通权限控制器状态；`command` 为 `idc_inspect`，`schema_version` 为 `1.1`；`source` 区分 `system` 与 `override`（`SYSOM_SYSAK_BIN`）；未采集时 `collection` 为 `null`；不公开宿主或云端凭据 |
+| 云端巡检 | `status.cloud_inspection`、`snapshot` 内同字段：`inspectionId`、`status`、`phase`、`progress`、`reportId`、`reportStatus`、`report`、`error`、`updatedAt` | 云端配置（`mode:"pre"`）下记录已有进度或错误；巡检标识不单独证明上传成功。`report` 是已取得的后端报告正文，字段由后端定义，契约只约束包装。GET 不触发上传或轮询，未配置或尚无状态时为 `null`，失败时可能带 `error` |
 | 整体体检 | `snapshot`、`summary`、`report`、`inspections`、`optimizations` | 保留分数算法、未检查／受限、证据和建议；健康页面 Agent／日志／网络／I/O 部分项尚无证据链 |
 | CPU／内存／磁盘／能耗／GPU | `resources`、`resource-rows` | 完整已存资源和排行，不限 UI Top10；进程采集整体 Top20 与 Agent Top20 去重，单资源最多约 40 行，并非全进程库 |
 | 进程资源 | `resource-rows` 的 PID、starttime、usage、quantity、agentKind | 内存是 RSS；磁盘行是 B/s I/O 速率，不是进程／目录磁盘占用；清理资格仅信息，不开放执行 |
 | GPU 当前状态 | `gpu-devices`、`gpu-findings`、`gpu-jobs` | 卡级遥测、sysAK AI 检查及短采样窗口的进程诊断；按需运行，无 GPU／未运行／部分／失败均明确 |
-| Agent 运行与诊断 | `agent-processes`、`agent-findings`、`agent-coverage` | 独立 AgentSight 服务提供证据，SysAgent OpenAPI 分析；与健康页面 Agent 检查项分开 |
+| Agent 运行与诊断 | `agent-processes`、`agent-findings`、`agent-coverage` | 独立 AgentSight 服务提供证据，SysAgent 本地分析；与健康页面 Agent 检查项分开 |
 | Agent Session | `agent-sessions` | 模型、会话数、token、首末时间；没有对话正文或 Session 真实资源归属 |
 | Agent 中断与耗时 | `agent-interruptions`、`agent-latency` | 已消费的中断事件、严重度、解决状态、TTFT／E2E／TPS／TPOT；保留覆盖原因 |
 | Agent Hook 事件 | `agent-hook-events` | 已读取的生命周期白名单元数据；无正文、cwd、工具输入／输出／错误文本，不代表模型调用或资源归属 |
@@ -55,17 +55,17 @@ Ollama 的官方 API 使用本机 HTTP；Docker 默认通过 Unix socket 提供 
 | 导出报告 | `report` | 根据已有缓存生成结构化 JSON 与健康报告文本，不另行采集；无历史报告库 |
 | 设备列表、日志样例、GPU 离线案例 | 能力发现标明不开放为真实数据 | 静态 Demo、React 局部状态及离线样例，不冒充本机事实；不代理 AgentSight 任意路径 |
 
-控制器／内部 OpenAPI 的 `mode: "mock"` 是本机部署标签，不表示快照一定为模拟；`mode: "pre"` 表示已配置 SysOM 凭据、sysAK 会在采集后上传云端巡检。外部程序应结合 `state.mode: "collected"`、任务 `simulated: false`、来源、时间和覆盖状态判断；任何缺证据／受限结果都不代表健康。云端 `report` 的结论级别来自后端，不是本机评分，二者不可互相替代。
+控制器的 `mode: "mock"` 是本机部署标签，不表示快照一定为模拟；`mode: "pre"` 表示具备云端配置且未关闭上传，sysAK 会尝试申请授权、上传与提交巡检，不保证云端链路成功。外部程序应结合 `state.mode: "collected"`、任务 `simulated: false`、来源、时间和覆盖状态判断；任何缺证据／受限结果都不代表健康。云端 `report` 的结论级别来自后端，不是本机评分，二者不可互相替代。
 
 Agent 明细证据固定最近 24 小时，最多 256 个进程、500 个会话、200 个未解决中断和 256 个延迟条目。独立 `agent.history` 汇总来源已存记录，不受近 24 小时明细投影限制。API 分页只对已有缓存分页，不能拓宽上游窗口或补齐未采到的信息；每个数据集的元信息和目录限制优先于上述概述。
 
 ## CPU／GPU 功率字段与查询边界
 
-`resources`／`resource-rows` 中的 `energy` 表示已有样本的 CPU／GPU 功率分量：`usage: null`，`quantity` 以 W 表示，不使用百分比阈值，不返回累计 Wh，也不是整机功耗。详细算法、校准及限制见[开发说明：CPU／GPU 功率与进程估算](./DEVELOPMENT.md#cpugpu-功率与进程估算)，完整计算和内部接口见[详细设计](./SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md)。
+`resources`／`resource-rows` 中的 `energy` 表示已有样本的 CPU／GPU 功率分量：`usage: null`，`quantity` 以 W 表示，不使用百分比阈值，不返回累计 Wh，也不是整机功耗。详细算法、校准及限制见[开发说明：CPU／GPU 功率与进程估算](./DEVELOPMENT.md#cpugpu-功率与进程估算)。
 
 - CPU 优先使用配对 RAPL package 能量差除以实际单调时间差；仅无有效 CPU RAPL 行时用整台可见机器的配对 `/proc/stat` busy fraction（排除 idle/iowait，不重复计 guest）乘参考值，默认 `5 W × 已采集的可见逻辑 cpu_count`，不是硬件 TDP。GPU 逐卡优先有效 `powerWatts`（含实际 0），否则用核心利用率乘参考值；逐卡参考值优先环境覆盖、有效正数 `powerLimitWatts`、默认 150 W。不覆写传感器字段，不用 VRAM／显存利用率补缺，也不以最高 GPU 利用率计算多卡功率。
 - `energy.power` 包含 `method: measured|estimated|mixed|unavailable`、可空的已知小计 `cpuWatts`／`gpuWatts` 和 `missing`（`cpu`／`gpu`）。`energy.rows[].powerSource` 为 `rapl|gpu-sensor|cpu-model|gpu-model`，模型行可附 `referenceWatts`。仅相加已知分量；缺失或覆盖不完整标记 `partial`，缺失遥测不等于 0。不存在 GPU 的判断须结合完整硬件枚举及原生 AI PCI `no_gpu` 证据；空 NVIDIA 查询不能证明所有类型 GPU 均不存在，缺失遥测不补零。`source=sysak` 是证据来源，不证明全部瓦数实测。
-- 可选 `SYSAGENT_CPU_FULL_LOAD_WATTS` 覆盖整个 CPU 参考值，`SYSAGENT_GPU_FULL_LOAD_WATTS` 覆盖每卡参考值；只接受有限十进制数 `0 < W <= 100000`，无效值忽略。须在桌面／IDE 共用分析逻辑的 OpenAPI 分析宿主环境设置，不修改配置文件或凭据，不安装服务或重新生成发行包。模型未校准且不含空闲基线；不计 RAM／磁盘／显示器／PSU 或云端推理，RAPL package 还可能与集成 GPU 重叠，组件和不是互不重叠域的认证总量。
+- 可选 `SYSAGENT_CPU_FULL_LOAD_WATTS` 覆盖整个 CPU 参考值，`SYSAGENT_GPU_FULL_LOAD_WATTS` 覆盖每卡参考值；只接受有限十进制数 `0 < W <= 100000`，无效值忽略。须在桌面／IDE 共用分析逻辑的本地分析宿主环境设置，不修改配置文件或凭据，不安装服务或重新生成发行包。模型未校准且不含空闲基线；不计 RAM／磁盘／显示器／PSU 或云端推理，RAPL package 还可能与集成 GPU 重叠，组件和不是互不重叠域的认证总量。
 
 CPU／GPU 采样窗口可能不同，快照不是连续时间线；重复 UI 读取或 GET 不产生新样本，不实现 Wh／kWh 积分。`power.processes` 提供 CPU 进程功率估算：`cpuWatts × cpu_pct_node / 整体 CPU busy%`。要求 CPU／process 段可用，窗口差不超过 `max(2 ms, CPU 窗口的 1%)`，有效进程占比之和不超过整体 busy%；整体 busy 为 0 时，仅 CPU 功率也为 0 才可给出 0 估算。条件不满足则不分摊。
 
@@ -305,13 +305,13 @@ CLIENT
 
 ## 实现与协议依据
 
-本机接口位于 `sysagent-idc/electron/local-query-api.cjs`，目录、参数、ID 与契约来自 `query-data.cjs`，缓存由 `idc-controller.cjs` 提供。桌面与 IDE 共用控制器和报告解析。公共契约 `info.version` 为 `1.0`，其中 `Status.schema_version` 为 `1.1`；内部 `/openapi/v1` 契约 `info.version` 为 `1.3.0`，采集 schema `1.1`、Agent schema `1.0`，OpenAPI 规范均为 `3.1.0`。二者凭证和执行边界分离。
+本机接口位于 `sysagent-idc/electron/local-query-api.cjs`，目录、参数、ID 与契约来自 `query-data.cjs`，缓存由 `idc-controller.cjs` 提供。桌面与 IDE 共用控制器和报告解析。本机只读查询使用 OpenAPI `3.1.0` 规范，契约 `info.version` 为 `1.0`，其中 `Status.schema_version` 为 `1.1`。该契约描述缓存查询，不是云端 POP 服务契约；只读 Bearer 凭据不能替代云端认证。
 
 系统资源、任务、Agent 和云端结果为进程内缓存，无通用持久任务／历史库；Hook `history.sqlite3` 是独立持久累计来源。能力目录中的 `persistent-history` 不表示 Hook 已累计数值不存在。GPU job 为最多 10 秒短窗口；AgentSight API 可访问不证明 trace 采集运行。root 控制使用兼容 `idc --agent-collection {status|ensure|disable}` 请求，runner 映射到固定 Python 控制脚本；`idc_inspect` 不支持此参数，不能以请求形式保证采集可用。不存在跨来源 Session／PID 或 GPU／Session 独占资源归属。
 
-云端凭据只通过 `SYSOM_POP_ENDPOINT`、`SYSOM_ACCESS_KEY_ID`、`SYSOM_ACCESS_KEY_SECRET` 说明，可选 `SYSOM_SECURITY_TOKEN`、`SYSOM_REGION_ID`、`SYSOM_DEVICE_ID`；`SYSOM_IDC_UPLOAD=0/false/no/off` 关闭上传。sysAK 执行步骤 1–4，宿主步骤 5 每 3 秒轮询、按 120 秒预算等待并取报告。结果仅存内存，公共 GET 不上传或轮询，不需要读取真实配置／凭据。
+云端配置包括 `SYSOM_POP_ENDPOINT`、`SYSOM_ACCESS_KEY_ID`、`SYSOM_ACCESS_KEY_SECRET`，可选 `SYSOM_SECURITY_TOKEN`、`SYSOM_REGION_ID`、`SYSOM_DEVICE_ID`；`SYSOM_IDC_UPLOAD=0/false/no/off` 关闭上传。sysAK 申请授权、上传与提交，云端分析；宿主以 3 秒间隔、120 秒轮询预算查询任务并读取已有报告，预算不强制中断在途请求，停止本地轮询不取消云端任务。任务 `uploaded` 根据巡检标识格式推定，不独立证明上传与提交成功。结果仅存内存，公共 GET 不上传或轮询，查询客户端不需要云端凭据。
 
-- [详细设计](./SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md)
+- [云端 OpenAPI 巡检链路](./SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md)
 - [Ollama：本机接口说明](https://docs.ollama.com/api/introduction)
 - [Docker：保护守护进程接口](https://docs.docker.com/engine/security/protect-access/)
 - [MCP：HTTP 传输安全要求](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)

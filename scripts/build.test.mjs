@@ -473,6 +473,17 @@ test('parseArgs defaults to all and accepts every target and supported flag', ()
   assert.deepEqual(parseArgs(['--target', 'desktop', '--skip-install', '--help']), { target: 'desktop', skipInstall: true, help: true });
 });
 
+test('RPM and isolated output flags are restricted to suitable targets', () => {
+  const options = parseArgs(['--rpm', '--output-dir', '/tmp/sysagent-release']);
+  assert.equal(options.rpm, true);
+  assert.equal(options.outputDir, '/tmp/sysagent-release');
+  for (const args of [
+    ['--rpm', '--rpm'], ['--rpm', '--target', 'ide'], ['--rpm', '--target', 'web'],
+    ['--rpm', '--target', 'qoder'], ['--output-dir'], ['--output-dir', '--rpm'],
+    ['--output-dir', '/tmp/sysagent-release', '--target', 'web'],
+  ]) assert.throws(() => parseArgs(args));
+});
+
 test('parseArgs rejects unknown, duplicate, missing and invalid arguments', () => {
   for (const args of [
     ['--invalid'], ['web'], ['--sysak-source', '/unused'], ['--target'],
@@ -835,6 +846,20 @@ test('desktop produces the main, official GX and independent runtime debs withou
   ]);
   assertPreflight(f, { native: true, runtime: true, gx: true });
   assertNativeArtifacts(f, { desktop: true, ide: false });
+});
+
+test('explicit release destination leaves the historical batch unchanged', nativeOptions, t => {
+  const f = fixture(t);
+  const output = resolve(f.root, 'release/new isolated batch');
+  mkdirSync(resolve(f.root, `release/build-${VERSION}`), { recursive: true });
+  writeFileSync(resolve(f.root, `release/build-${VERSION}/accepted`), 'historical release');
+  const old = snapshot(resolve(f.root, `release/build-${VERSION}`));
+  succeeded(f.execute(['--target', 'desktop', '--output-dir', output]));
+  assert.ok(existsSync(resolve(output, `sysagent-idc_${VERSION}_amd64.deb`)));
+  assert.ok(existsSync(resolve(output, SYSAK_FILENAME)));
+  assert.ok(existsSync(resolve(output, 'SHA256SUMS')));
+  assert.deepEqual(snapshot(resolve(f.root, `release/build-${VERSION}`)), old);
+  f.assertLatestUnchanged();
 });
 
 test('fresh IDE ignores install scripts, verifies SysAK and does not need AgentSight or GX', nativeOptions, t => {

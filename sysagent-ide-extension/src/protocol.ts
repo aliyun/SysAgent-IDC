@@ -1,6 +1,7 @@
 export const rpcMethods = [
   'healthSnapshot',
   'agentDiagnostic',
+  'getGpuDcgmMetrics',
   'healthReset',
   'healthOperation',
   'prepareProcessCleanup',

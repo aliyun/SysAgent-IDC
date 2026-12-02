@@ -180,7 +180,11 @@ done
 
 python3 -I -B "$GX_HELPER"
 
-update-alternatives --install '/usr/bin/sysagent-idc' 'sysagent-idc' "$APP_DIR/sysagent-idc" 100
+if command -v update-alternatives >/dev/null 2>&1; then
+    update-alternatives --install '/usr/bin/sysagent-idc' 'sysagent-idc' "$APP_DIR/sysagent-idc" 100
+else
+    alternatives --install '/usr/bin/sysagent-idc' 'sysagent-idc' "$APP_DIR/sysagent-idc" 100
+fi
 
 UNIT_FILE='/etc/systemd/system/sysom-idc.service'
 CONFIG_DIR='/etc/sysom-idc'
@@ -280,7 +284,7 @@ case "$systemd_state" in
     *) printf '%s\n' 'SysAgent: systemd is not running; IDC service was not started. No fallback is used. On a systemd host, rerun the root package installation to activate it.' >&2 ;;
 esac
 if [ -z "$authorized_uid" ]; then
-    printf '%s\n' 'SysAgent: no authorized UID; IDC service was not enabled or started. Reinstall with sudo env SYSOM_IDC_UID=<your numeric UID> apt-get install --reinstall sysagent-idc (or dpkg -i <package.deb>).' >&2
+    printf '%s\n' 'SysAgent: no authorized UID; IDC service was not enabled or started. Reinstall the sysagent-idc package using your package manager with SYSOM_IDC_UID=<your numeric UID>.' >&2
 fi
 
 # A root namespace probe does not represent desktop AppArmor restrictions.

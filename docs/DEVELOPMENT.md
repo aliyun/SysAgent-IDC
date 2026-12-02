@@ -23,10 +23,10 @@
 桌面 preload / IDE Webview RPC / 开发网页 /api/idc
                        ↓
               createIdcController
-                ├─ 系统 sysak idc_inspect → 本地 OpenAPI → 资源与体检快照
-                ├─ AgentSight API + Hook spool／累计数据库 → OpenAPI → Agent 报告
+                ├─ 系统 sysak idc_inspect → 本地分析 → 资源与体检快照
+                ├─ AgentSight API + Hook spool／累计数据库 → 本地分析 → Agent 报告
                 ├─ 当前用户进程身份检查与确认后 SIGTERM
-                └─ 可选 sysAK 上传 → SysOM 任务轮询与报告
+                └─ 可选云端 OpenAPI：sysAK 上传与提交 → 云端分析 → 宿主轮询与报告
 
 公共 /api/v1 GET → 已有控制器缓存（不触发上述操作）
 ```
@@ -108,7 +108,7 @@ Electron 启动显示体检主页；最小化或关闭主页会隐藏主窗口�
 
 资源包含 CPU、内存、磁盘、FD、进程与 GPU、RAPL 等采集段。进程排行使用 PID + starttime 标识，含 CPU、RSS 等样本；各段的 `status`／`reason` 表达完整、部分或不可用状态，未知不补零。磁盘进程排行为 B/s I/O，不代表目录大小或磁盘空间归属；UI Top10 不代表全部系统进程。
 
-采集外层时限 45 秒，sysAK 内部预算 24 秒、硬超时 30 秒，原始 stdout 上限 8 MiB；控制器截取首个完整 JSON 对象。标准化结果提交进程内回环 `/openapi/v1/collections`，展示服务契约的 `info.version = "1.3.0"`。外层 `mode: "mock"` 是本机部署标签，真实证据由 `state.mode = "collected"`、`task.simulated = false` 表达，不能按标签称其为模拟采集。
+采集外层时限 45 秒，sysAK 内部预算 24 秒、硬超时 30 秒，原始 stdout 上限 8 MiB；控制器截取首个完整 JSON 对象，再经本地校验与分析写入宿主缓存。外层 `mode: "mock"` 是本机部署标签，真实证据由 `state.mode = "collected"`、`task.simulated = false` 表达，不能按标签称其为模拟采集。
 
 界面可设置采集启停及 1–1440 分钟巡检周期。资源展示与常规操作为只读，控制器只接受实际巡检，不执行文件清理、Session 清理、自动优化或模拟改值；推荐文案不等于已执行修复。
 
@@ -124,7 +124,7 @@ Electron 启动显示体检主页；最小化或关闭主页会隐藏主窗口�
 
 完整的 `SYSOM_POP_ENDPOINT`、`SYSOM_ACCESS_KEY_ID`、`SYSOM_ACCESS_KEY_SECRET` 使控制器进入云端模式 `pre`；否则保持本地模式 `mock`。`SYSOM_IDC_UPLOAD=0|false|no|off` 显式关闭上传。可选环境变量包括 `SYSOM_SECURITY_TOKEN`、`SYSOM_REGION_ID` 和 `SYSOM_DEVICE_ID`，不提供实际密钥示例。
 
-sysAK 执行上传步骤 1–4，以 32 位十六进制 `inspection_id` 标识报告；宿主执行步骤 5：每 3 秒查询 `GetHostInspection`，最长 120 秒，到终态后取 `GetInspectionReport`。上传失败保留本地结果并记录错误，不轮询失败上传。子进程默认只保留基础环境，云端模式按白名单传递必要 `SYSOM_*` 变量；不输出凭据。
+sysAK 先申请上传授权，再采集、上传与提交，云端分析；宿主以 3 秒间隔、120 秒轮询预算调用 `GetHostInspection`，终态有 `reportId` 后调用 `GetInspectionReport`。预算不强制中断在途 SDK 请求，取消本地轮询不取消云端任务。32 位十六进制 `inspection_id` 在申请授权时取得，后续上传失败仍可能保留；宿主按标识格式推定的 `uploaded` 不独立证明提交成功。子进程默认只保留基础环境，云端模式按白名单传递必要 `SYSOM_*` 变量；不输出凭据。配置、调用顺序与失败边界见[云端 OpenAPI 链路](./SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md)。
 
 体检主页展示本地结论与云端进度／结论；有云端报告时“体检报告”打开云端弹窗，否则显示本地报告。云端规则级别不是本机评分，`partial_completed` 表示部分项目缺证据，不等于全部正常。云端结果仅存宿主进程内存，没有持久报告库。公共只读 GET 不采集、不上传、不轮询。
 
@@ -194,7 +194,7 @@ metadata-only 白名单含事件、时间、Agent、Session／Call 标识、工�
 | `SYSAGENT_CPU_FULL_LOAD_WATTS` | 替换整个 CPU 满负载参考值，不再乘逻辑核数 |
 | `SYSAGENT_GPU_FULL_LOAD_WATTS` | 每张可见卡的满负载参考值 |
 
-参考接受有限十进制数且 `0 < W <= 100000`，无效覆盖忽略；只影响模型，不覆盖传感器。变量需设置在 OpenAPI 分析宿主的启动环境，客户端／渲染器环境不改变宿主分析，不需要修改配置文件。
+参考接受有限十进制数且 `0 < W <= 100000`，无效覆盖忽略；只影响模型，不覆盖传感器。变量需设置在本地分析宿主的启动环境，客户端／渲染器环境不改变宿主分析，不需要修改配置文件。
 
 ### 进程 Top10 与未知分量
 

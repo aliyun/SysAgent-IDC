@@ -25,11 +25,15 @@ def trusted(path, directory=False):
 def install():
     if os.getuid() != 0:
         raise RuntimeError('GX runtime integration requires the package installer')
+    rpm_system = Path('/etc/redhat-release').exists() or Path('/etc/alinux-release').exists()
+    query = ['/usr/bin/rpm', '-q', '--qf', '%{VERSION}-%{RELEASE}', 'gx'] if rpm_system else [
+        '/usr/bin/dpkg-query', '-W', '-f=${Status}\t${Version}', 'gx',
+    ]
+    expected = b'0.6.5-2' if rpm_system else b'install ok installed\t0.6.5-2'
     result = subprocess.run(
-        ['/usr/bin/dpkg-query', '-W', '-f=${Status}\t${Version}', 'gx'],
-        env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        query, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
     )
-    if result.stdout.strip() != b'install ok installed\t0.6.5-2':
+    if result.stdout.strip() != expected:
         raise RuntimeError('Configured GX 0.6.5-2 is required')
     for filename in ('/usr/bin/gx', '/usr/lib64/libgx.so', '/usr/lib64/libgx_client.so',
                      '/usr/lib64/libgx_nvinfo.bin', '/usr/lib64/libgx_amdinfo.bin', '/etc/libgx.yaml'):

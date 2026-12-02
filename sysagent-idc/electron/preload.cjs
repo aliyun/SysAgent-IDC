@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('sysomDesktop', {
   gpu: process.argv.includes('--sysom-gpu=1'),
   healthSnapshot: (refresh) => ipcRenderer.invoke('health:snapshot', refresh),
   agentDiagnostic: (refresh) => ipcRenderer.invoke('agent:diagnostic', refresh),
+  getGpuDcgmMetrics: (card) => ipcRenderer.invoke('gpu:dcgm-metrics', card),
   healthReset: (parameters) => ipcRenderer.invoke('health:reset', parameters),
   healthOperation: (payload) => ipcRenderer.invoke('health:operation', payload),
   prepareProcessCleanup: (payload) => ipcRenderer.invoke('process:prepare-cleanup', payload),

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Activity, ArrowRight, Bell, Check, ChevronRight, CircleDot, Clock3, Cpu, Download, FileSearch, Gauge, Layers, LoaderCircle, Network, Play, RefreshCw, Search, Settings2, ShieldCheck, Sparkles, TriangleAlert, type LucideIcon } from "lucide-react";
-import type { HealthState } from "./health-data";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Activity, ArrowLeft, ArrowRight, Bell, Check, ChevronRight, CircleDot, Clock3, Cpu, Download, FileSearch, Gauge, Layers, LoaderCircle, Network, Play, RefreshCw, Search, Settings2, ShieldCheck, Sparkles, TriangleAlert, type LucideIcon } from "lucide-react";
+import type { GpuDevice, HealthState } from "./health-data";
+import { getGpuDcgmMetrics, type DcgmGpuMetrics } from "./idc-client";
 import { localTime } from "../agent-diagnostics";
 import { problemNavigation, gpuEvents, profilingScenarios, buildGpuReportHtml, gpuDeviceMetrics, gpuDiagnosticStatusLabel, gpuDiagnosticOutcomeLabel, gpuOverviewExplanation, gpuMetric, gpuExecutionStatusLabel, gpuJobCapability, gpuJobProcessKey, gpuJobProcessMetrics, gpuNvmlCoverage, type GpuTab, type GpuEventId, type GpuEvent, type ProfilingScenarioId, type ProfilingScenario } from "./gpu-diagnostics-data";
 interface DiagnosticTab {
@@ -28,6 +29,119 @@ export interface GpuDiagnosticsProps {
   overview?: ReactNode;
   onNotify: (message: string) => void;
 }
+type DcgmView = { deviceKey: string; result?: DcgmGpuMetrics | null; reads: DcgmGpuMetrics[]; loading: boolean };
+const dcgmReadLimit = 20;
+const dcgmPresentation: Record<string, { label: string; unit?: string; tone: string }> = {
+  DCGM_FI_DEV_GPU_UTIL: { label: 'GPU 利用率', unit: '%', tone: 'blue' },
+  DCGM_FI_DEV_MEM_COPY_UTIL: { label: '显存利用率', unit: '%', tone: 'violet' },
+  DCGM_FI_DEV_FB_USED: { label: '已用显存', unit: 'MiB', tone: 'violet' },
+  DCGM_FI_DEV_FB_FREE: { label: '可用显存', unit: 'MiB', tone: 'violet' },
+  DCGM_FI_DEV_FB_TOTAL: { label: '总显存', unit: 'MiB', tone: 'violet' },
+  DCGM_FI_DEV_GPU_TEMP: { label: 'GPU 温度', unit: '°C', tone: 'amber' },
+  DCGM_FI_DEV_MEMORY_TEMP: { label: '显存温度', unit: '°C', tone: 'amber' },
+  DCGM_FI_DEV_POWER_USAGE: { label: 'GPU 功耗', unit: 'W', tone: 'teal' },
+  DCGM_FI_PROF_PCIE_TX_BYTES: { label: 'PCIe 发送', tone: 'teal' },
+  DCGM_FI_PROF_PCIE_RX_BYTES: { label: 'PCIe 接收', tone: 'teal' },
+};
+const dcgmNumber = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 6 });
+const dcgmTick = new Intl.NumberFormat('en-US', { notation: 'compact', maximumSignificantDigits: 4 });
+const dcgmTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+
+function formatDcgmNumber(value: number, compact = false) {
+  const magnitude = Math.abs(value);
+  return magnitude >= 1e12 || (magnitude > 0 && magnitude < 0.001) ? value.toExponential(2) : (compact ? dcgmTick : dcgmNumber).format(value);
+}
+
+function dcgmCharts(reads: DcgmGpuMetrics[]) {
+  const latest = reads.at(-1)?.metrics ?? [];
+  const common = latest.length > 1 ? Object.entries(latest[0].labels).filter(([label, value]) => latest.every(metric => metric.labels[label] === value)) : [];
+  const sharedLabels = new Map(common);
+  const charts = new Map<string, { name: string; labels: Array<[string, string]>; values: Array<number | undefined> }>();
+  reads.forEach(({ metrics }, readIndex) => {
+    for (const { name, value, labels } of metrics) {
+      const entries = Object.entries(labels).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+      const key = JSON.stringify([name, entries]);
+      let series = charts.get(key);
+      if (!series) {
+        series = { name, labels: entries, values: Array(reads.length).fill(undefined) };
+        charts.set(key, series);
+      }
+      series.values[readIndex] = value;
+    }
+  });
+  return Array.from(charts, ([key, { name, labels, values }]) => {
+    const displayLabel = ([label, text]: [string, string]) => `${label}=${text || '""'}`;
+    return { key, name, values, title: labels.map(displayLabel).join(' · '), labels: labels.filter(([label, text]) => sharedLabels.get(label) !== text).map(displayLabel).join(' · ') };
+  }).filter(chart => chart.values.at(-1) !== undefined);
+}
+
+function DcgmChart({ name, labels, title, values, times }: Omit<ReturnType<typeof dcgmCharts>[number], 'key'> & { times: number[] | null }) {
+  const gradient = useId();
+  const { label, unit, tone } = dcgmPresentation[name] ?? { label: name, tone: 'blue' };
+  const observed = values.filter(value => value !== undefined);
+  const low = Math.min(...observed);
+  const high = Math.max(...observed);
+  const percentage = unit === '%' && low >= 0 && high <= 100;
+  const min = percentage ? 0 : low;
+  const max = percentage ? 100 : high;
+  const scale = Math.max(Math.abs(min), Math.abs(max)) || 1;
+  const bottom = min / scale;
+  const span = max / scale - bottom;
+  const last = values.length - 1;
+  const start = times?.[0] ?? 0;
+  const end = times?.[last] ?? last;
+  const points = values.map((value, i) => value === undefined ? null : {
+    x: last ? 8 + 224 * (((times?.[i] ?? i) - start) / (end - start)) : 120,
+    y: span ? 72 - 60 * ((value / scale - bottom) / span) : 42,
+    value,
+  });
+  const segments: Array<Array<NonNullable<typeof points[number]>>> = [];
+  points.forEach((point, i) => {
+    if (!point) return;
+    if (!points[i - 1]) segments.push([]);
+    segments.at(-1)?.push(point);
+  });
+  const lines = segments.map(segment => segment.map(({ x, y }, i) => `${i ? 'L' : 'M'}${x},${y}`).join(' '));
+  const value = observed[observed.length - 1];
+  const ticks = min === max ? [min] : [max, min / 2 + max / 2, min];
+  const readLabel = (i: number) => times ? dcgmTime.format(times[i]) : `#${i + 1}`;
+  return <li data-tone={tone} title={title || undefined}>
+    <div className="gd-dcgm-card-head">
+      <h4 title={name}>{label}</h4>
+      {labels && <span className="gd-dcgm-labels">{labels}</span>}
+    </div>
+    <div className="gd-dcgm-kpi" title={`${value}${unit ? ` ${unit}` : ''}`}>
+      <strong className="gd-dcgm-value">{formatDcgmNumber(value)}</strong>
+      {unit && <span className="gd-dcgm-unit">{unit}</span>}
+    </div>
+    <div className="gd-dcgm-plot">
+      <div className="gd-dcgm-scale" aria-hidden="true">
+        {ticks.map((tick, i) => <span key={i} title={String(tick)}>{formatDcgmNumber(tick, true)}</span>)}
+      </div>
+      <svg viewBox="0 0 240 84" preserveAspectRatio="none" role="img" aria-label={`${name}：${values.map(value => value ?? '缺值').join('、')}`}>
+        <defs><linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1">
+          <stop className="gd-dcgm-fill-start" offset="0%" />
+          <stop className="gd-dcgm-fill-end" offset="100%" />
+        </linearGradient></defs>
+        <path className="gd-dcgm-grid" d="M0,12H240 M0,42H240 M0,72H240" />
+        {segments.map((segment, i) => segment.length > 1 && <path className="gd-dcgm-fill" key={i}
+          fill={`url(#${gradient})`} d={`${lines[i]} L${segment[segment.length - 1].x},72 H${segment[0].x} Z`} />)}
+        <path className="gd-dcgm-line" d={lines.join(' ')} />
+        {points.map((point, i) => point && <circle key={i} className={i === last ? 'latest' : undefined} cx={point.x} cy={point.y} r={i === last ? 3.6 : 2.4}>
+          <title>{`${readLabel(i)} · ${point.value}${unit ? ` ${unit}` : ''}`}</title>
+        </circle>)}
+      </svg>
+      <div className="gd-dcgm-time" aria-label="读取时间">
+        <span>{readLabel(0)}</span>{last > 0 && <span>{readLabel(last)}</span>}
+      </div>
+    </div>
+  </li>;
+}
+
+function dcgmDeviceKey({ index, uuid, busId }: GpuDevice) {
+  return JSON.stringify([index, uuid, busId]);
+}
+
 const diagnosticTabs: DiagnosticTab[] = [{
   id: "overview",
   label: "GPU 概览",
@@ -391,11 +505,25 @@ export function GpuDiagnostics({
   const [jobFindingSearch, setJobFindingSearch] = useState('');
   const [pendingAction, setPendingAction] = useState<'refresh' | 'diagnose' | null>(null);
   const [actionError, setActionError] = useState('');
+  const [dcgmView, setDcgmView] = useState<DcgmView | null>(null);
   const realActionLock = useRef(false);
+  const dcgmRequest = useRef<{ deviceKey: string } | null>(null);
+  const dcgmHeading = useRef<HTMLHeadingElement>(null);
+  const overviewHeading = useRef<HTMLHeadingElement>(null);
+  const dcgmButtons = useRef(new Map<string, HTMLButtonElement>());
+  const dcgmReturnFocus = useRef<string | null>(null);
   const collected = healthState.mode === 'collected';
   const gpuResource = healthState.resources.gpu;
   const diagnostic = collected ? healthState.gpuDiagnostic : undefined;
   const gpuDevices = collected ? gpuResource.gpuDevices || [] : [];
+  const dcgmKey = dcgmView?.deviceKey;
+  const dcgmDevice = dcgmView && gpuDevices.find(device => dcgmDeviceKey(device) === dcgmKey);
+  const visibleDcgmKey = dcgmDevice ? dcgmKey : undefined;
+  const dcgmResult = dcgmView?.result;
+  const dcgmLoading = dcgmView?.loading ?? false;
+  const dcgmSeries = dcgmDevice && dcgmView ? dcgmCharts(dcgmView.reads) : [];
+  const dcgmTimes = dcgmView?.reads.map(({ readAt }) => readAt ? Date.parse(readAt) : NaN);
+  const dcgmTimeline = dcgmTimes?.every((time, i) => Number.isFinite(time) && (!i || time > dcgmTimes[i - 1])) ? dcgmTimes : null;
   const jobAnalysis = diagnostic?.jobAnalysis;
   const jobProcesses = jobAnalysis?.processes || [];
   const selectedJob = selectedJobKey === null ? jobProcesses[0] : jobProcesses.find(process => gpuJobProcessKey(process) === selectedJobKey);
@@ -407,6 +535,51 @@ export function GpuDiagnostics({
     (findingFilter === 'all' || finding.severity === findingFilter) &&
     `${finding.check} ${finding.message} ${finding.suggestion || ''}`.toLowerCase().includes(findingSearch.toLowerCase())
   ) || [];
+
+  useEffect(() => () => { dcgmRequest.current = null; }, []);
+  useEffect(() => {
+    if (visibleDcgmKey !== undefined) {
+      dcgmHeading.current?.closest('.main-content')?.scrollTo({ top: 0 });
+      dcgmHeading.current?.focus({ preventScroll: true });
+    } else if (dcgmKey !== undefined) {
+      // A new snapshot can remove the selected card or switch to demo mode.
+      dcgmRequest.current = null;
+      setDcgmView(null);
+      overviewHeading.current?.focus();
+    } else if (dcgmReturnFocus.current !== null) {
+      (dcgmButtons.current.get(dcgmReturnFocus.current) ?? overviewHeading.current)?.focus();
+      dcgmReturnFocus.current = null;
+    }
+  }, [dcgmKey, visibleDcgmKey]);
+
+  function closeDcgmView(restoreFocus = false) {
+    dcgmReturnFocus.current = restoreFocus ? dcgmKey ?? null : null;
+    dcgmRequest.current = null;
+    setDcgmView(null);
+  }
+
+  async function readDcgmMetrics(device: GpuDevice) {
+    const { index, uuid, busId } = device;
+    const deviceKey = dcgmDeviceKey(device);
+    if (!collected || dcgmRequest.current?.deviceKey === deviceKey) return;
+    const request = { deviceKey };
+    dcgmRequest.current = request;
+    const previous = dcgmView?.deviceKey === deviceKey ? dcgmView : null;
+    setDcgmView({ deviceKey, result: previous?.result, reads: previous?.reads ?? [], loading: true });
+    let result: DcgmGpuMetrics | null = null;
+    try {
+      const reply = await getGpuDcgmMetrics({ index, ...(uuid ? { uuid } : {}), ...(busId ? { busId } : {}) });
+      if (reply.ok && reply.data) result = reply.data;
+    } catch {
+      // A failed read is unavailable, not an empty set of series.
+    }
+    if (dcgmRequest.current !== request) return;
+    dcgmRequest.current = null;
+    const reads = result?.status === 'available' && result.metrics.length
+      ? [...(previous?.result?.matchedBy === result.matchedBy ? previous?.reads ?? [] : []), result].slice(-dcgmReadLimit)
+      : [];
+    setDcgmView({ deviceKey, result, reads, loading: false });
+  }
 
   async function runRealAction(action: 'refresh' | 'diagnose') {
     if (realActionLock.current || busy) return;
@@ -446,6 +619,7 @@ export function GpuDiagnostics({
     return new Promise<void>(resolve => window.setTimeout(resolve, milliseconds));
   }
   function changeTab(tab: GpuTab) {
+    if (tab !== 'overview' && dcgmView) closeDcgmView();
     setActiveTab(tab);
     window.requestAnimationFrame(() => {
       document.querySelector(".main-content")?.scrollTo({
@@ -519,7 +693,7 @@ export function GpuDiagnostics({
   }
   return <div className="gpu-diagnostics">
     <section className="panel gd-header">
-      <div className="gd-header-copy">
+      {!dcgmDevice && <div className="gd-header-copy">
         <span className="gd-header-icon">
           <Sparkles size={23} />
         </span>
@@ -537,25 +711,56 @@ export function GpuDiagnostics({
         <span className="subtle-tag">
           {collected ? '本机 · IDC / sysak ai → OpenAPI mock' : 'Demo / 离线 · 本机测量不可用'}
         </span>
-      </div>
+      </div>}
       <div className="gd-tabs" role="tablist" aria-label="GPU 诊断工作区">
         {diagnosticTabs.map(tab => <button key={tab.id} role="tab" aria-selected={activeTab === tab.id} className={activeTab === tab.id ? "active" : ""} onClick={() => changeTab(tab.id)}>
           <strong>
             {tab.id === 'profiling' && collected ? '作业级深度剖析' : tab.label}
           </strong>
-          <span>
+          {!dcgmDevice && <span>
             {tab.id === 'profiling' && collected ? '本机 AI · 进程资源与异常证据' : tab.description}
-          </span>
+          </span>}
         </button>)}
       </div>
     </section>
     <div className="gd-workspace">
-      {displayError && (activeTab === 'overview' || activeTab === 'inspection' || collected && activeTab === 'profiling') && <div className="gd-real-notice error" role="alert"><TriangleAlert size={17} /><span>{displayError} · 当前展示的是上次已取得的快照，不代表本次请求成功。</span></div>}
+      {displayError && (activeTab === 'overview' && !dcgmDevice || activeTab === 'inspection' || collected && activeTab === 'profiling') && <div className="gd-real-notice error" role="alert"><TriangleAlert size={17} /><span>{displayError} · 当前展示的是上次已取得的快照，不代表本次请求成功。</span></div>}
       {(activeTab === 'events' || activeTab === 'profiling' && !collected) && <div className="gd-real-notice demo" role="note"><FileSearch size={17} />独立演示：使用内置样例，不读取所选设备、日志或 PID；不执行真实分析、告警配置或 Profiling，也不代表本机诊断结论。</div>}
-      {activeTab === "overview" && <>
+      {activeTab === 'overview' && dcgmDevice && <section className="panel gd-real-panel gd-dcgm-panel" aria-label={`GPU ${dcgmDevice.index} 指标监控`}>
+        <div className="gd-section-title">
+          <div>
+            <span className="gd-section-icon blue"><Activity size={18} aria-hidden="true" /></span>
+            <h3 ref={dcgmHeading} tabIndex={-1}>GPU {dcgmDevice.index} 指标监控</h3>
+          </div>
+          <div className="gd-dcgm-actions">
+            <button type="button" className="button secondary" onClick={() => closeDcgmView(true)}>
+              <ArrowLeft size={15} aria-hidden="true" />返回 GPU 概览
+            </button>
+            <button type="button" className="button secondary" aria-disabled={dcgmLoading} onClick={() => {
+              if (!dcgmLoading) return readDcgmMetrics(dcgmDevice);
+            }}>
+              {dcgmLoading ? <LoaderCircle size={15} className="spinning" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}
+              刷新指标
+            </button>
+          </div>
+        </div>
+        <div className="gd-dcgm-status" role="status">
+          {dcgmLoading ? '读取中…'
+            : !dcgmResult || dcgmResult.status === 'unavailable' ? 'DCGM 指标不可用'
+            : !dcgmSeries.length ? '无 DCGM 指标'
+            : <>
+              {dcgmResult.readAt && <span>读取于 <time dateTime={dcgmResult.readAt}>{localTime(dcgmResult.readAt)}</time></span>}
+              {dcgmResult.matchedBy === 'index' && <span className="gd-dcgm-warning" role="note">仅按 GPU 索引匹配</span>}
+            </>}
+        </div>
+        {!!dcgmSeries.length && <ul className="gd-dcgm-series" role="list" aria-label="DCGM 指标图（按读取顺序）">
+          {dcgmSeries.map(({ key, ...chart }) => <DcgmChart key={key} {...chart} times={dcgmTimeline} />)}
+        </ul>}
+      </section>}
+      {activeTab === "overview" && !dcgmDevice && <>
         <section className="panel gd-real-panel">
           <div className="gd-section-title">
-            <div><span className="gd-section-icon blue"><Cpu size={18} /></span><div><h3>本机 GPU 资源</h3><p>当前按需快照 · 资源采集时间：{collected ? localTime(gpuResource.sampledAt || healthState.sampledAt || null) : '不可用'}</p></div></div>
+            <div><span className="gd-section-icon blue"><Cpu size={18} /></span><div><h3 ref={overviewHeading} tabIndex={-1}>本机 GPU 资源</h3><p>当前按需快照 · 资源采集时间：{collected ? localTime(gpuResource.sampledAt || healthState.sampledAt || null) : '不可用'}</p></div></div>
             <button className="button secondary" disabled={realBusy} onClick={() => runRealAction('refresh')}>
               {pendingAction === 'refresh' ? <LoaderCircle size={15} className="spinning" /> : <RefreshCw size={15} />}
               {pendingAction === 'refresh' ? '刷新中…' : '刷新本机 GPU 资源'}
@@ -569,11 +774,22 @@ export function GpuDiagnostics({
             <div><span>诊断执行状态</span><strong>{gpuDiagnosticStatusLabel(diagnostic)}</strong></div>
           </div>
           <div className="gd-real-device-grid">
-            {gpuDevices.map(device => <article className="gd-real-device" key={`${device.index}-${device.uuid}`}>
-              <h3>GPU {device.index} · {device.name || '名称不可用'}</h3>
-              <p>UUID：{device.uuid || 'N/A · 不可用'}</p><p>PCI Bus ID：{device.busId || 'N/A · 不可用'}</p>
-              <dl>{gpuDeviceMetrics(device).map(metric => <div key={metric.label}><dt>{metric.label}</dt><dd>{metric.value}</dd></div>)}</dl>
-            </article>)}
+            {gpuDevices.map(device => {
+              const deviceKey = dcgmDeviceKey(device);
+              return <article className="gd-real-device" key={deviceKey}>
+                <h3>GPU {device.index} · {device.name || '名称不可用'}</h3>
+                <p>UUID：{device.uuid || 'N/A · 不可用'}</p><p>PCI Bus ID：{device.busId || 'N/A · 不可用'}</p>
+                <dl>{gpuDeviceMetrics(device).map(metric => <div key={metric.label}><dt>{metric.label}</dt><dd>{metric.value}</dd></div>)}</dl>
+                <button type="button" className="button secondary gd-dcgm-open" aria-label={`GPU ${device.index} 指标监控`}
+                  ref={node => {
+                    if (node) dcgmButtons.current.set(deviceKey, node);
+                    else dcgmButtons.current.delete(deviceKey);
+                  }}
+                  onClick={() => readDcgmMetrics(device)}>
+                  <Activity size={15} aria-hidden="true" />指标监控
+                </button>
+              </article>;
+            })}
           </div>
           {!gpuDevices.length && <p className="gd-real-empty">没有可用的逐卡指标。请刷新本机资源或切换到 GPU 诊断查看检查结果；不会补造设备与测量。</p>}
           <div className="gd-export-row"><span>资源快照不是硬件健康结论；不展示模拟历史曲线。</span><button className="button primary" onClick={() => changeTab('inspection')}>查看 GPU 诊断<ChevronRight size={14} /></button></div>

@@ -33,6 +33,7 @@ with mock.patch.object(os, 'getuid', side_effect=AssertionError('install ran dur
     run.assert_not_called()
 
 QUERY = ['/usr/bin/dpkg-query', '-W', '-f=$' + '{Status}\t$' + '{Version}', 'gx']
+RPM_QUERY = ['/usr/bin/rpm', '-q', '--qf', '%{VERSION}-%{RELEASE}', 'gx']
 LDCONFIG = ['/sbin/ldconfig']
 ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
 CONTENT = b'/usr/lib64\n'
@@ -66,6 +67,9 @@ class HarnessCase(unittest.TestCase):
         self.config = Path(temporary.name) / 'sysagent-gx.conf'
         self.patch(m, 'CONFIG', new=self.config)
         self.uid = self.patch(m.os, 'getuid', return_value=0)
+        self.real_exists = Path.exists
+        self.rpm_system = False
+        self.patch(Path, 'exists', new=lambda p: self.rpm_system if str(p) in ('/etc/redhat-release', '/etc/alinux-release') else self.real_exists(p))
         self.access = self.patch(m.os, 'access', return_value=True)
         self.run = self.patch(m.subprocess, 'run', side_effect=AssertionError('unexpected subprocess'))
         self.output = io.StringIO()
@@ -92,7 +96,7 @@ class Install(HarnessCase):
 
     def fake_run(self, argv, **kwargs):
         # Strict kwargs equality also forbids shell, inherited environment and GX execution.
-        if argv == QUERY:
+        if argv == (RPM_QUERY if self.rpm_system else QUERY):
             self.assertEqual(kwargs, dict(env=ENV, stdout=subprocess.PIPE,
                                           stderr=subprocess.PIPE, check=True))
             if self.package_error is not None:
@@ -122,6 +126,21 @@ class Install(HarnessCase):
         self.assertEqual(self.run.call_args_list, [query_call()])
         self.open.assert_not_called()
         self.assertEqual(self.output.getvalue(), '')
+
+    def test_rpm_exact_version_success(self):
+        self.rpm_system = True
+        self.package_output = b'0.6.5-2'
+        m.install()
+        self.assertEqual(self.run.call_args_list[0], mock.call(RPM_QUERY, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True))
+        self.assertEqual(self.config.read_bytes(), CONTENT)
+
+    def test_rpm_wrong_version_rejected(self):
+        self.rpm_system = True
+        self.package_output = b'0.6.5-3'
+        with self.assertRaises(RuntimeError):
+            m.install()
+        self.assertFalse(self.config.exists())
+        self.assertEqual(self.run.call_count, 1)
 
     def test_exact_configured_version_success(self):
         m.install()

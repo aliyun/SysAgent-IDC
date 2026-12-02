@@ -14,6 +14,7 @@ interface Window {
     gpu?: boolean;
     healthSnapshot: (refresh?: boolean) => Promise<import('./idc-client').ClientReply<import('./health-data').HealthState>>;
     agentDiagnostic: (refresh?: boolean) => Promise<import('./idc-client').ClientReply<import('./agent-diagnostics-data').AgentDiagnostic>>;
+    getGpuDcgmMetrics: typeof import('./idc-client').getGpuDcgmMetrics;
     healthReset: (parameters: { hasGpu: boolean }) => Promise<import('./idc-client').ClientReply<import('./health-data').HealthState>>;
     healthOperation: (payload: import('./idc-client').OperationRequest) => Promise<import('./idc-client').ClientReply<import('./health-data').HealthState>>;
     prepareProcessCleanup: (payload: { resource: import('./health-data').ResourceId; ids: string[]; revision: number }) => Promise<import('./idc-client').ClientReply<import('./idc-client').ProcessCleanupPlan>>;

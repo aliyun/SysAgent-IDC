@@ -163,6 +163,169 @@ test('real per-device metrics preserve zero and display missing measurements as 
   assert.equal(gpu.gpuMetric(Number.NaN), 'N/A · 不可用');
 });
 
+test('DCGM board reads only on entry or manual refresh, preserving zero and same-name series', async () => {
+  const readAt = '2026-12-10T01:02:03Z';
+  const calls = [];
+  const waiting = deferred();
+  const h = harness('../src/GpuDiagnostics.tsx', 'overview', {
+    './idc-client': { getGpuDcgmMetrics: card => {
+      calls.push(card);
+      if (calls.length === 1) return waiting.promise;
+      if (calls.length === 2) return Promise.resolve({ ok: true, data: { status: 'available', readAt: '2026-12-10T01:02:13Z', matchedBy: 'pci', metrics: [
+        { name: 'DCGM_FI_DEV_GPU_UTIL', value: 24, labels: { instance: 'a', group: 'first<&' } },
+        { name: 'DCGM_FI_DEV_POWER_USAGE', value: 26, labels: {} },
+        { name: 'DCGM_FI_DEV_GPU_UTIL', value: 37, labels: { group: 'second', instance: 'b' } },
+      ] } });
+      return Promise.resolve({ ok: true, data: { status: 'empty', readAt: null, matchedBy: null, metrics: [] } });
+    } },
+  });
+  const snapshot = state();
+  snapshot.resources.gpu.gpuDevices = [device({ index: 3 })];
+  const unexpectedCollection = () => assert.fail('DCGM must not start GPU collection');
+  const props = uiProps(snapshot, { onRefresh: unexpectedCollection, onDiagnose: unexpectedCollection });
+  const overview = h.render(props);
+  const open = button(overview, '指标监控');
+  assert.equal(open.props['aria-label'], 'GPU 3 指标监控');
+  assert.deepEqual(calls, []);
+  const running = open.props.onClick();
+  let tree = h.render(props);
+  const loadingStatus = elements(tree, node => node.props.role === 'status')[0];
+  assert.equal(text(loadingStatus), '读取中…');
+  assert.equal(button(tree, 'GPU 概览').props['aria-selected'], true);
+  assert.equal(elements(tree, node => node.type === 'h3' && text(node) === 'GPU 3 指标监控')[0].props.tabIndex, -1);
+  const refreshWhileLoading = button(tree, '刷新指标');
+  assert.equal(refreshWhileLoading.props['aria-disabled'], true);
+  refreshWhileLoading.props.onClick();
+  assert.deepEqual(calls, [{ index: 3, uuid: 'GPU-actual', busId: '0000:01:00.0' }]);
+  waiting.resolve({ ok: true, data: { status: 'available', readAt, matchedBy: 'pci', metrics: [
+    { name: 'DCGM_FI_DEV_GPU_UTIL', value: 0, labels: { group: 'first<&', instance: 'a' } },
+    { name: 'DCGM_FI_DEV_GPU_UTIL', value: 42.125, labels: { group: 'second', instance: 'b' } },
+    { name: 'DCGM_FI_DEV_POWER_USAGE', value: 21, labels: {} },
+  ] } });
+  await running;
+  tree = h.render(props);
+  const html = renderToStaticMarkup(tree);
+  assert.match(html, /读取于 <time dateTime="2026-12-10T01:02:03Z">/i);
+  assert.doesNotMatch(html, /仅按 GPU 索引匹配|不会启动新的 GPU 采集|GPU INTELLIGENCE|匹配方式/);
+  assert.match(html, /group=first&lt;&amp; · instance=a/);
+  assert.match(html, /group=second · instance=b/);
+  assert.match(html, /class="gd-dcgm-value">0<\/strong><span class="gd-dcgm-unit">%<\/span>/);
+  assert.equal((html.match(/<circle /g) || []).length, 3);
+  assert.doesNotMatch(html, /class="gd-dcgm-line" d="[^"\n]*L|class="gd-dcgm-fill"/);
+  assert.equal(calls.length, 1, 'a rerender does not read again');
+  await button(tree, '刷新指标').props.onClick();
+  tree = h.render(props);
+  const refreshedHtml = renderToStaticMarkup(tree);
+  assert.match(refreshedHtml, /aria-label="DCGM_FI_DEV_GPU_UTIL：0、24"/);
+  assert.match(refreshedHtml, /aria-label="DCGM_FI_DEV_GPU_UTIL：42\.125、37"/);
+  assert.match(refreshedHtml, /aria-label="读取时间"><span>\d\d:\d\d:03<\/span><span>\d\d:\d\d:13<\/span>/);
+  assert.equal((refreshedHtml.match(/class="gd-dcgm-line" d="[^"\n]*L/g) || []).length, 3);
+  assert.equal((refreshedHtml.match(/class="gd-dcgm-fill"/g) || []).length, 3);
+  await button(tree, '刷新指标').props.onClick();
+  const emptyHtml = renderToStaticMarkup(h.render(props));
+  assert.deepEqual(calls, [calls[0], calls[0], calls[0]]);
+  assert.match(emptyHtml, /无 DCGM 指标/);
+  assert.doesNotMatch(emptyHtml, /gd-dcgm-plot|DCGM_FI_DEV_|指标不可用/);
+});
+
+test('DCGM charts keep the last 20 reads without connecting across missing values', async () => {
+  let read = 0;
+  const h = harness('../src/GpuDiagnostics.tsx', 'overview', {
+    './idc-client': { getGpuDcgmMetrics: async () => {
+      const value = ++read;
+      return { ok: true, data: { status: 'available', readAt: null, matchedBy: 'uuid', metrics: [
+        { name: 'always', value, labels: {} },
+        ...(value === 21 ? [] : [{ name: 'intermittent', value, labels: {} }]),
+      ] } };
+    } },
+  });
+  const snapshot = state();
+  snapshot.resources.gpu.gpuDevices = [device()];
+  const props = uiProps(snapshot);
+  await button(h.render(props), '指标监控').props.onClick();
+  for (let i = 0; i < 21; i++) await button(h.render(props), '刷新指标').props.onClick();
+  const html = renderToStaticMarkup(h.render(props));
+  assert.match(html, /aria-label="always：3、4、/);
+  const intermittent = html.match(/aria-label="intermittent：3、4、[^"]*20、缺值、22"[^>]*>(.*?)<\/svg>/)?.[1];
+  assert.ok(intermittent);
+  assert.equal((intermittent.match(/<circle /g) || []).length, 19);
+  assert.equal((intermittent.match(/class="gd-dcgm-fill"/g) || []).length, 1);
+  assert.match(intermittent, /gd-dcgm-line" d="M[^"]* M232,12"/);
+});
+
+test('DCGM board distinguishes unavailable reads from empty and warns on index-only matching', async () => {
+  const responses = [
+    async () => ({ ok: true, data: { status: 'unavailable', readAt: null, matchedBy: null, metrics: [] } }),
+    async () => ({ ok: false, error: { code: 'UNAVAILABLE' } }),
+    async () => { throw new Error('transport failure'); },
+    async () => ({ ok: true, data: { status: 'available', readAt: null, matchedBy: 'index', metrics: [{ name: 'index-only', value: 0, labels: {} }] } }),
+  ];
+  const h = harness('../src/GpuDiagnostics.tsx', 'overview', {
+    './idc-client': { getGpuDcgmMetrics: card => { assert.deepEqual(card, { index: 0 }); return responses.shift()(); } },
+  });
+  const snapshot = state();
+  snapshot.resources.gpu.gpuDevices = [device({ uuid: '', busId: '' })];
+  const props = uiProps(snapshot);
+  await button(h.render(props), '指标监控').props.onClick();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const tree = h.render(props);
+    assert.match(text(tree), /DCGM 指标不可用/);
+    assert.doesNotMatch(renderToStaticMarkup(tree), /无 DCGM 指标|index-only|gd-dcgm-plot/);
+    assert.equal(button(tree, '刷新指标').props['aria-disabled'], false);
+    await button(tree, '刷新指标').props.onClick();
+  }
+  const tree = h.render(props);
+  const warning = elements(tree, node => node.props.role === 'note')[0];
+  assert.equal(text(warning), '仅按 GPU 索引匹配');
+  assert.match(renderToStaticMarkup(tree), /aria-label="index-only：0"/);
+});
+
+test('DCGM reads cannot reopen a closed board or overwrite another GPU after tab navigation', async () => {
+  const reads = [];
+  const h = harness('../src/GpuDiagnostics.tsx', 'overview', {
+    './idc-client': { getGpuDcgmMetrics: card => {
+      const request = deferred();
+      reads.push({ ...request, card });
+      return request.promise;
+    } },
+  });
+  const snapshot = state();
+  snapshot.resources.gpu.gpuDevices = [device(), device({ index: 1, uuid: 'GPU-second', busId: '0000:02:00.0' })];
+  const props = uiProps(snapshot);
+  const open = index => elements(h.render(props), node => node.type === 'button' && node.props['aria-label'] === `GPU ${index} 指标监控`)[0].props.onClick();
+  const visitTab = label => elements(h.render(props), node => node.props.role === 'tab' && text(node.props.children[0]) === label)[0].props.onClick();
+  const result = name => ({ ok: true, data: { status: 'available', readAt: null, matchedBy: 'uuid', metrics: [{ name, value: 1, labels: {} }] } });
+  const closed = open(0);
+  button(h.render(props), '返回 GPU 概览').props.onClick();
+  reads[0].resolve(result('closed-result'));
+  await closed;
+  assert.doesNotMatch(text(h.render(props)), /closed-result|返回 GPU 概览/);
+  const old = open(0);
+  visitTab('GPU 诊断');
+  assert.match(text(h.render(props)), /运行 GPU 检查/);
+  visitTab('GPU 概览');
+  assert.equal(reads.length, 2, 'returning to overview does not read');
+  const current = open(1);
+  assert.deepEqual(reads[2].card, { index: 1, uuid: 'GPU-second', busId: '0000:02:00.0' });
+  reads[2].resolve(result('current-result'));
+  await current;
+  reads[1].resolve(result('stale-result'));
+  await old;
+  const html = renderToStaticMarkup(h.render(props));
+  assert.match(html, /GPU 1 指标监控.*current-result/);
+  assert.doesNotMatch(html, /stale-result/);
+});
+
+test('DCGM offers no per-device board or real request in demo mode even with device fields', () => {
+  const h = harness('../src/GpuDiagnostics.tsx', 'overview', {
+    './idc-client': { getGpuDcgmMetrics: () => assert.fail('demo must not call DCGM') },
+  });
+  const snapshot = state({ mode: 'demo' });
+  snapshot.resources.gpu.gpuDevices = [device()];
+  const html = renderToStaticMarkup(h.render(uiProps(snapshot)));
+  assert.doesNotMatch(html, /指标监控|NVIDIA actual GPU|DCGM_FI_DEV_/);
+});
+
 test('IDC resource GPU reports render on-demand nvidia-smi evidence, independently of native AI', () => {
   const { parseCollectedState } = require('../collected-state.ts');
   // schema 1.1: gpu section data sits beside status/reason (no 1.0 content wrapper)

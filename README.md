@@ -18,7 +18,7 @@ SysAgent 是面向 Linux 工作站的本机资源与 Agent 诊断工具，提供
 | 在 IDE 中使用 | [IDE 插件说明](./sysagent-ide-extension/README.md) |
 | 让脚本读取结果 | [本机只读 HTTP API](./docs/LOCAL-HTTP-API.md) |
 | 从源码构建或维护交付件 | [打包说明](./docs/PACKAGING.md) · [开发说明](./docs/DEVELOPMENT.md) |
-| 理解采集与接口边界 | [技术设计](./docs/SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md) |
+| 配置云端巡检、理解上传与取报告 | [云端 OpenAPI 链路](./docs/SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md) |
 
 ## 环境与组件
 
@@ -176,11 +176,11 @@ Hook 插件与 VSIX、AgentSight 真实调用采集独立，不需要 root、pip
 | `SYSOM_DEVICE_ID` | 可选，上报设备标识 |
 | `SYSOM_IDC_UPLOAD` | `0` / `false` / `no` / `off` 强制关闭上传 |
 
-sysAK 申请上传地址、上传快照并提交任务，云端生成报告；桌面／IDE 每 3 秒查询任务，最长等待 120 秒，再读取报告。上传包括本次资源、进程与检查证据，不包含 Agent 对话正文。
+sysAK 申请上传授权、采集、上传快照并提交任务，云端生成报告；桌面／IDE 以 3 秒间隔、120 秒轮询预算查询任务，终态有报告标识后读取报告。预算不强制中断在途 SDK 请求，停止本地轮询不取消云端任务。上传的是本次原始采集 JSON，可能包含主机身份、进程、路径和日志检查线索；不读取 Hook 对话正文或上传 AgentSight 会话数据库。配置、操作与失败边界见[云端 OpenAPI 链路](./docs/SYSAGENT-IDC-OPENAPI-DETAILED-DESIGN.md)。
 
 有云端报告时，首页显示云端结论，“体检报告”打开总体级别、巡检项与实例计数、主机范围及逐项原因。云端正常／建议／警告／错误／严重来自后端规则，**不是本机评分**；“部分完成”不等于全部正常。
 
-上传或查询失败保留本地结果并提示原因。云端结果只存在当前宿主进程内存，不提供历史报告库。公共 HTTP GET 只读已有缓存，永不触发上传或轮询。
+云端上传或查询失败时，已有本地结果仍可查看。巡检标识或任务 `uploaded: true` 不单独证明上传与提交成功，应核对实际任务状态与报告。云端结果只存在当前宿主进程内存，不提供历史报告库。公共 HTTP GET 只读已有缓存，永不触发上传或轮询。
 
 ## AgentSight 采集与隐私
 

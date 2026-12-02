@@ -7,8 +7,76 @@ const http = require('node:http');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { randomUUID } = require('node:crypto');
-const { CollectorError, collectRaw, collectionJson, createIdcController, resolveSysak, validState } = require('../electron/idc-controller.cjs');
+const { CollectorError, collectRaw, collectionJson, createIdcController, readGpuDcgmMetrics, resolveSysak, validState } = require('../electron/idc-controller.cjs');
 const { rawSnapshot, sysakInstall, PID, STARTTIME } = require('./fixtures.cjs');
+
+async function dcgmServer(t, handler) {
+  const server = http.createServer(handler);
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  return server.address().port;
+}
+
+test('DCGM read requests only LiveTrace loopback and preserves the selected GPU series', async t => {
+  const port = await dcgmServer(t, (request, response) => {
+    assert.equal(request.method, 'GET');
+    assert.equal(request.url, '/metrics');
+    response.end([
+      '# TYPE DCGM_FI_DEV_GPU_UTIL gauge',
+      'host_DCGM_FI_DEV_GPU_UTIL{gpu="1",UUID="GPU-same"} 0',
+      'DCGM_FI_DEV_GPU_TEMP{gpu="1",pci_bus_id="0000:AB:00.0"} 4.2e1',
+      'DCGM_FI_DEV_FB_USED{gpu="1",UUID="GPU-other"} 77',
+      'DCGM_FI_DEV_POWER_USAGE{gpu="0"} 9000',
+      'DCGM_FI_DEV_MEMORY_TEMP{gpu="1",UUID="GPU-same"} NaN',
+      'DCGM_FI_DEV_POWER_USAGE{gpu="1",UUID="GPU-same"} 140737488355329',
+      'DCGM_FI_DEV_POWER_USAGE{gpu="1",UUID="GPU-same"} 9223372036854775794',
+      'GPU_UTILIZATION{pid="2",gpu_id="1"} 8',
+    ].join('\n'));
+  });
+  const result = await readGpuDcgmMetrics({ index: 1, uuid: 'GPU-same', busId: '00000000:ab:00.0' }, { port });
+  assert.equal(result.status, 'available');
+  assert.equal(result.matchedBy, 'uuid');
+  assert.ok(Date.parse(result.readAt));
+  assert.deepEqual(result.metrics.map(({ name, value }) => [name, value]), [['DCGM_FI_DEV_GPU_UTIL', 0], ['DCGM_FI_DEV_GPU_TEMP', 42]]);
+});
+
+test('DCGM read ignores Fox host uuid, rejects redirects and bounds responses', async t => {
+  const card = { index: 2, uuid: 'GPU-same' };
+  let mode = 'metric';
+  let requests = 0;
+  const port = await dcgmServer(t, (request, response) => {
+    requests++;
+    if (mode === 'redirect') response.writeHead(302, { Location: '/followed' });
+    if (mode === 'oversized') response.end('a'.repeat(2 * 1024 * 1024 + 1));
+    else response.end(mode === 'metric'
+      ? 'DCGM_FI_DEV_GPU_UTIL{gpu="2",uuid="host",driver="x\\\"y"} 30'
+      : 'DCGM_FI_DEV_GPU_UTIL{gpu="0"} 99');
+  });
+  const read = () => readGpuDcgmMetrics(card, { port });
+  const result = await read();
+  assert.equal(result.matchedBy, 'index');
+  assert.equal(result.metrics[0].labels.driver, 'x"y');
+  mode = 'different';
+  assert.equal((await read()).status, 'empty');
+  mode = 'redirect';
+  assert.equal((await read()).status, 'unavailable');
+  assert.equal(requests, 3);
+  mode = 'oversized';
+  assert.deepEqual(await read(), { status: 'unavailable', readAt: null, matchedBy: null, metrics: [] });
+});
+
+test('DCGM read does not merge ambiguous PCI or index matches', async t => {
+  const port = await dcgmServer(t, (_, response) => response.end([
+    'DCGM_FI_DEV_GPU_UTIL{gpu="1",UUID="GPU-first",pci_bus_id="0000:ab:00.0"} 1',
+    'DCGM_FI_DEV_GPU_UTIL{gpu="1",UUID="GPU-second",pci_bus_id="0000:ab:00.0"} 2',
+    'DCGM_FI_DEV_POWER_USAGE{gpu="1"} 3',
+  ].join('\n')));
+  const card = { index: 1, busId: '00000000:ab:00.0' };
+  assert.equal((await readGpuDcgmMetrics(card, { port })).status, 'empty');
+  const result = await readGpuDcgmMetrics({ ...card, uuid: 'GPU-first' }, { port });
+  assert.equal(result.matchedBy, 'uuid');
+  assert.deepEqual(result.metrics.map(({ value }) => value), [1]);
+});
 
 const MiB = 1024 * 1024;
 const timestamp = '2026-11-01T12:34:56.000Z';

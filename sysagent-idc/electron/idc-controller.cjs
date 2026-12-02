@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { runProcessAction } = require('./process-control.cjs');
 const { collectAgentEvidence, createAgentSightService, controlAgentCollection } = require('./agentsight-client.cjs');
@@ -27,6 +28,99 @@ class CollectorError extends Error {
     this.status = status;
     this.retryable = retryable;
   }
+}
+
+const DCGM_REPLY_LIMIT = 2 * 1024 * 1024;
+const DCGM_LABEL = /\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"((?:[^"\\]|\\["\\n])*)"\s*(?:,|$)/y;
+const DCGM_SAMPLE = /^(?:host[_:])?(DCGM_FI_[A-Z0-9_]+)\{([^\n]*)\}[ \t]+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:[ \t]+-?\d+)?[ \t]*$/;
+
+function dcgmBusId(value) {
+  const match = /^([0-9a-f]{4,8}):([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$/i.exec(value || '');
+  return match ? `${Number.parseInt(match[1], 16)}:${match[2].toLowerCase()}` : '';
+}
+
+function dcgmLabels(text) {
+  const labels = Object.create(null);
+  let offset = 0;
+  while (offset < text.length) {
+    DCGM_LABEL.lastIndex = offset;
+    const match = DCGM_LABEL.exec(text);
+    if (!match || Object.hasOwn(labels, match[1])) return null;
+    labels[match[1]] = match[2].replace(/\\(["\\n])/g, (_, value) => value === 'n' ? '\n' : value);
+    offset = DCGM_LABEL.lastIndex;
+  }
+  return labels;
+}
+
+function parseGpuDcgmMetrics(text, card) {
+  const observed = [];
+  const uuid = typeof card.uuid === 'string' ? card.uuid.toLowerCase() : '';
+  const busId = dcgmBusId(card.busId);
+  const index = String(card.index);
+  const indexUuids = new Set();
+  const indexBuses = new Set();
+  const pciUuids = new Set();
+  let indexConflict = false;
+  for (const line of text.split('\n')) {
+    if (line.length > 4096) continue;
+    const sample = DCGM_SAMPLE.exec(line.trimEnd());
+    if (!sample) continue;
+    const labels = dcgmLabels(sample[2]);
+    const value = Number(sample[3]);
+    // The DCGM blank int64 range rounds to 2^63 through the FFI double.
+    if (!labels || !Number.isFinite(value) || value >= 2 ** 63 ||
+        (value >= 2 ** 47 && value <= 2 ** 47 + 3)) continue;
+    // Fox's lowercase uuid labels the host/account, not an individual GPU.
+    const sampleUuid = (labels.UUID || labels.GPU_UUID || labels.gpu_uuid || '').toLowerCase();
+    const sampleBus = dcgmBusId(labels.pci_bus_id || labels.bus_id || labels.pciBusId);
+    if (busId && busId === sampleBus && sampleUuid) pciUuids.add(sampleUuid);
+    const mismatch = (uuid && sampleUuid && uuid !== sampleUuid) || (busId && sampleBus && busId !== sampleBus);
+    if (index === labels.gpu) {
+      if (sampleUuid) indexUuids.add(sampleUuid);
+      if (sampleBus) indexBuses.add(sampleBus);
+      if (mismatch) indexConflict = true;
+    }
+    if (mismatch) continue;
+    const match = uuid && uuid === sampleUuid ? 'uuid' : busId && busId === sampleBus ? 'pci' :
+      index === labels.gpu ? 'index' : null;
+    if (match) observed.push({ match, row: { name: sample[1], labels, value } });
+  }
+  const stable = observed.find(({ match }) => match === 'uuid') || (pciUuids.size <= 1 && observed.find(({ match }) => match === 'pci'));
+  const indexUsable = !indexConflict && indexUuids.size <= 1 && indexBuses.size <= 1 && pciUuids.size <= 1 &&
+    (!stable || stable.row.labels.gpu === index);
+  const metrics = observed.filter(({ match }) => match === 'uuid' || (match === 'pci' ? pciUuids.size <= 1 : indexUsable)).map(({ row }) => row);
+  return { matchedBy: stable?.match ?? (metrics.length ? 'index' : null), metrics };
+}
+
+async function readGpuDcgmMetrics(card, { port } = {}) {
+  const empty = { status: 'unavailable', readAt: null, matchedBy: null, metrics: [] };
+  if (!card || typeof card !== 'object' || !Number.isSafeInteger(card.index) || card.index < 0 ||
+      (card.uuid !== undefined && (typeof card.uuid !== 'string' || card.uuid.length > 128)) ||
+      (card.busId !== undefined && (typeof card.busId !== 'string' || card.busId.length > 64))) return empty;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return empty;
+  try {
+    const body = await new Promise((resolve, reject) => {
+      const request = http.get({ host: '127.0.0.1', port, path: '/metrics', agent: false, signal: AbortSignal.timeout(2500) }, response => {
+        if (response.statusCode !== 200) {
+          response.destroy();
+          reject(new Error('LiveTrace rejected metrics request'));
+          return;
+        }
+        const chunks = [];
+        let bytes = 0;
+        response.on('data', chunk => {
+          bytes += chunk.length;
+          if (bytes > DCGM_REPLY_LIMIT) response.destroy(new Error('LiveTrace response too large'));
+          else chunks.push(chunk);
+        });
+        response.once('error', reject);
+        response.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      });
+      request.once('error', reject);
+    });
+    const parsed = parseGpuDcgmMetrics(body, card);
+    return { status: parsed.metrics.length ? 'available' : 'empty', readAt: new Date().toISOString(), ...parsed };
+  } catch { return empty; }
 }
 
 function isFile(file, mode) {
@@ -514,6 +608,10 @@ async function createIdcController(options) {
   return {
     status,
     queryView,
+    getGpuDcgmMetrics(card) {
+      const port = Number(process.env.SYSAGENT_DCGM_PORT || 8401);
+      return readGpuDcgmMetrics(card, { port: closed ? undefined : port });
+    },
     snapshot(refresh = false) {
       if (typeof refresh !== 'boolean') return Promise.reject(new CollectorError('INVALID_PARAMETERS', '刷新参数必须为布尔值', 400));
       if (cached && !refresh) return Promise.resolve(structuredClone(cached));
@@ -697,4 +795,4 @@ async function createIdcController(options) {
   };
 }
 
-module.exports = { CollectorError, collectRaw, collectionJson, createIdcController, resolveSysak, validState };
+module.exports = { CollectorError, collectRaw, collectionJson, createIdcController, readGpuDcgmMetrics, resolveSysak, validState };

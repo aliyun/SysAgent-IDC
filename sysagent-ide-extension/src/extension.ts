@@ -11,6 +11,7 @@ import { rpcMethods, type HostMessage, type RpcMethod, type WebviewMessage } fro
 interface Controller {
   snapshot(refresh?: boolean): Promise<HealthState>;
   agentSnapshot(refresh?: boolean): Promise<import('../../sysagent-idc/src/agent-diagnostics-data').AgentDiagnostic>;
+  getGpuDcgmMetrics(card: unknown): Promise<unknown>;
   reset(parameters: unknown): Promise<HealthState>;
   operation(payload: unknown): Promise<HealthState>;
   prepareProcessCleanup(payload: unknown): Promise<unknown>;
@@ -248,6 +249,17 @@ class SysagentGuard implements vscode.Disposable {
           if (parameter !== undefined && typeof parameter !== 'boolean') throw Object.assign(new Error('无效的刷新参数'), { code: 'INVALID_PARAMETERS', status: 400 });
           value = await this.controller.agentSnapshot(parameter as boolean | undefined);
           break;
+        case 'getGpuDcgmMetrics': {
+          const card = parameter as Record<string, unknown> | null | undefined;
+          if (!card || typeof card !== 'object' || Object.getPrototypeOf(card) !== Object.prototype ||
+              Object.keys(card).some((key) => !['index', 'uuid', 'busId'].includes(key)) ||
+              typeof card.index !== 'number' || !Number.isSafeInteger(card.index) || card.index < 0 ||
+              [card.uuid, card.busId].some((id) => id !== undefined && (typeof id !== 'string' || id.length > 256))) {
+            throw Object.assign(new Error('无效的 GPU 卡参数'), { code: 'INVALID_PARAMETERS', status: 400 });
+          }
+          value = await this.controller.getGpuDcgmMetrics(card);
+          break;
+        }
         case 'healthReset': value = await this.controller.reset(parameter); break;
         case 'healthOperation': value = await this.controller.operation(parameter); break;
         case 'prepareProcessCleanup': value = await this.controller.prepareProcessCleanup(parameter); break;

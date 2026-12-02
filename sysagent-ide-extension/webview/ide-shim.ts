@@ -1,5 +1,5 @@
 import type { HealthState } from '../../sysagent-idc/src/health-data';
-import type { ClientReply, CollectorStatus, ProcessCleanupPlan, ProcessCleanupResult } from '../../sysagent-idc/src/idc-client';
+import type { ClientReply, CollectorStatus, DcgmGpuMetrics, ProcessCleanupPlan, ProcessCleanupResult } from '../../sysagent-idc/src/idc-client';
 import { onHost, post, rpc } from './host-bridge';
 
 const noop = () => {};
@@ -11,6 +11,7 @@ window.sysomDesktop = {
   gpu: document.body.dataset.sysomGpu === '1',
   healthSnapshot: (refresh = false) => rpc<ClientReply<HealthState>>('healthSnapshot', refresh),
   agentDiagnostic: (refresh = false) => rpc<ClientReply<import('../../sysagent-idc/src/agent-diagnostics-data').AgentDiagnostic>>('agentDiagnostic', refresh),
+  getGpuDcgmMetrics: (card) => rpc<ClientReply<DcgmGpuMetrics>>('getGpuDcgmMetrics', card),
   healthReset: ({ hasGpu }) => rpc<ClientReply<HealthState>>('healthReset', { hasGpu }),
   healthOperation: ({ operation, parameters }) => rpc<ClientReply<HealthState>>('healthOperation', { operation, parameters }),
   prepareProcessCleanup: ({ resource, ids, revision }) => rpc<ClientReply<ProcessCleanupPlan>>('prepareProcessCleanup', { resource, ids, revision }),
